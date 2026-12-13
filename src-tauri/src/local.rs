@@ -88,6 +88,7 @@ fn perform(c: &Client, root: &Path, op: &str, d: &V, player: Player) -> Result<S
             game::launch(c, root, row, game::Identity::Local(&player), ram)?;
         }
         "login" | "login_ely" => bail!("Leave the local profile first to sign in."),
+        "instance_reset" | "instance_repair" => return instance_op(root, op, d),
         _ => bail!("Not available in local mode. Leave the local profile first."),
     }
     Ok(String::new())
@@ -160,6 +161,9 @@ mod tests {
             assert!(dispatch(&c, &r, op, &v).is_err());
         }
         assert!(dispatch(&c, &r, "play", &json!({"id":"1.0"})).is_err());
+        // Instance actions are plain local file work: no account, no network.
+        assert!(dispatch(&c, &r, "instance_repair", &json!({"id":"missing"}))?.is_some());
+        assert!(dispatch(&c, &r, "instance_reset", &json!({"id":"missing"}))?.is_some());
         assert!(dispatch(&c, &r, "leave_local", &v)?.is_some());
         assert!(Player::load(&r)?.is_none());
         fs::remove_dir_all(r)?;

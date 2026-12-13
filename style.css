@@ -77,3 +77,13 @@ input[type=password]{display:block;width:100%;cursor:text;height:44px;font-weigh
 .ely-form input[type=text],.ely-form input[type=password]{height:42px;margin-top:0;font-weight:400}
 .ely-form .cancel{background:transparent;color:var(--accent)}
 .ely-form a{color:var(--accent)}
+
+/* Per-version instance: where this version keeps its worlds and settings. */
+.inst{display:grid;gap:8px;padding:10px 14px;border-radius:12px;background:var(--field);font-size:12.5px;color:var(--soft)}
+.inst .line{justify-content:space-between;gap:14px;min-width:0}
+.inst .where{min-width:0;font-weight:600;color:var(--txt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:text}
+.inst .meta{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.inst-actions{display:flex;gap:8px;flex-wrap:wrap}
+.inst-actions button{min-height:32px;padding:0 12px;font-size:13px;background:var(--paper)}
+.inst-actions .danger{color:var(--alert)}
+.inst-actions .armed{background:var(--alert);color:var(--on);box-shadow:none}

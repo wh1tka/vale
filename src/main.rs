@@ -100,6 +100,7 @@ struct Ui {
     busy: RwSignal<bool>,
     error: RwSignal<String>,
     progress: RwSignal<V>,
+    inst: RwSignal<V>,
     client: RwSignal<String>,
     nickname: RwSignal<String>,
     ram: RwSignal<u32>,
@@ -236,6 +237,30 @@ impl Ui {
         self.state.set(v);
     }
 }
+fn short_path(p: &str) -> String {
+    let parts: Vec<&str> = p.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+    let take = parts.len().min(3);
+    parts[parts.len() - take..].join("\\")
+}
+fn size_label(bytes: u64) -> String {
+    let b = bytes as f64;
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", b / 1024.0f64.powi(3))
+    } else if bytes >= 1 << 20 {
+        format!("{:.0} MB", b / 1024.0f64.powi(2))
+    } else {
+        format!("{:.0} KB", b / 1024.0)
+    }
+}
+fn open_folder(u: Ui, target: &str) {
+    let id = u.selected.get_untracked();
+    let target = target.to_string();
+    spawn_local(async move {
+        if let Err(e) = rpc("open_instance", json!({ "id": id, "target": target })).await {
+            u.error.set(e);
+        }
+    });
+}
 #[component]
 fn Play(u: Ui) -> impl IntoView {
     let picker = RwSignal::new(false);
@@ -246,6 +271,13 @@ fn Play(u: Ui) -> impl IntoView {
         }
     };
     let filter = RwSignal::new(String::new());
+    let reset_arm = RwSignal::new(false);
+    // Never keep a stale "Confirm delete" armed across another operation.
+    create_effect(move |_| {
+        if u.busy.get() {
+            reset_arm.set(false);
+        }
+    });
     let choose = move || {
         picker.set(false);
         filter.set(String::new());
@@ -292,6 +324,15 @@ fn Play(u: Ui) -> impl IntoView {
     <span>{move ||if u.selected.get().is_empty(){"Version library".to_string()}else{u.selected.get()}}</span>
     <small>{move ||u.state.with(|s|s["versions"].as_array().and_then(|v|v.iter().find(|r|r[0]==u.selected.get())).and_then(|r|r[1].as_str()).unwrap_or_default().replace('_'," "))}{move ||if u.installed(){" · Installed"}else{""}}</small>
     <svg width="16" height="16" viewBox="0 0 16 16"><path d="m3 6 5 5 5-5"/></svg></button>
+    <Show when=move ||!u.busy.get()&&u.inst.with(|i|i["exists"]==true)>
+    <div class="inst">
+    <div class="line"><span class="where" title=move ||u.inst.with(|i|i["path"].as_str().unwrap_or_default().to_string())>{move ||short_path(&u.inst.with(|i|i["path"].as_str().unwrap_or_default().to_string()))}</span><span class="meta">{move ||size_label(u.inst.with(|i|i["size"].as_u64().unwrap_or(0)))}{move ||match u.inst.with(|i|i["worldCount"].as_u64().unwrap_or(0)){0=>String::new(),n=>format!(" · {n} worlds")}}</span></div>
+    <div class="inst-actions">
+    <button on:click=move |_|open_folder(u,"root")>"Open folder"</button>
+    <Show when=move ||u.inst.with(|i|i["worlds"].is_string())><button on:click=move |_|open_folder(u,"worlds")>"Worlds"</button></Show>
+    <button on:click=move |_|u.run("instance_repair")>"Reinstall"</button>
+    <button class="danger" class:armed=move ||reset_arm.get() on:click=move |_|{if reset_arm.get(){reset_arm.set(false);u.run("instance_reset");}else{reset_arm.set(true);}}>{move ||if reset_arm.get(){"Confirm delete"}else{"Reset…"}}</button>
+    </div></div></Show>
     <button class="primary" disabled=move ||u.busy.get()||(u.offline()&&u.val("name").is_empty())||(!u.val("name").is_empty()&&(u.max_ram()==0||u.selected.get().is_empty()||u.offline()&&!u.installed())) on:click=move |_|{
     if u.val("name").is_empty(){if u.client.get().is_empty(){u.page.set(2);}else{u.run("login");}}else{u.run("play");}}>{label}</button>
     <div class="account">{move ||if u.busy.get(){String::new()}else if u.val("name").is_empty(){if u.offline(){"Use a local profile to play offline".into()}else{"Choose how to play in Settings".into()}}else if u.max_ram()==0{"Cannot read physical RAM. Restart Vale.".into()}else if u.offline()&&!u.installed(){"Offline · Connect to install this version".into()}else if u.local()&&!u.installed(){format!("{} · Not installed",u.val("name"))}else{format!("{}   ·   {} GB RAM",u.val("name"),u.ram.get())}}</div>
@@ -416,6 +457,7 @@ fn App() -> impl IntoView {
         busy: RwSignal::new(false),
         error: RwSignal::new(String::new()),
         progress: RwSignal::new(V::Null),
+        inst: RwSignal::new(V::Null),
         client: RwSignal::new(match pref("client") {
             s if s.is_empty() => option_env!("VALE_CLIENT_ID")
                 .unwrap_or_default()
@@ -439,6 +481,24 @@ fn App() -> impl IntoView {
     });
     on_cleanup(move || offline.remove());
     u.run("start");
+    // Instance facts for the chosen version: cheap local query, refetched
+    // whenever the selection or the account state changes.
+    create_effect(move |_| {
+        let id = u.selected.get();
+        u.state.get();
+        if id.is_empty() {
+            u.inst.set(V::Null);
+            return;
+        }
+        spawn_local(async move {
+            let payload = json!({ "id": id.clone() });
+            if let Ok(v) = rpc("instance", payload).await {
+                if u.selected.get_untracked() == id {
+                    u.inst.set(v);
+                }
+            }
+        });
+    });
     view! {<div id="app" class:dark=move ||dark.get()>
     <header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><path fill="currentColor" d="M1 24 10 7l10 17zM16 14l5-6 10 16H23z"/></svg>"Vale"</div>
     <nav class="segment">{["Play","Wardrobe","Settings"].into_iter().enumerate().map(|(i,t)|view!{<button class:active=move ||u.page.get()==i as u8 on:click=move |_|u.page.set(i as u8)>{t}</button>}).collect_view()}</nav>

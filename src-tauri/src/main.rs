@@ -101,6 +101,57 @@ fn leave_offline(root: &Path) -> Result<()> {
         _ => Ok(()),
     }
 }
+/// Where the game folder for `id` lives: per-name for a local profile,
+/// per-version otherwise. Mirrors the choice game::launch makes.
+fn instance_path(root: &Path, id: &str) -> Result<PathBuf> {
+    let id = game::safe(id)?;
+    Ok(match local::Player::load(root)? {
+        Some(p) => root.join("local-worlds").join(&p.id).join(id),
+        None => root.join("instances").join(id),
+    })
+}
+fn dir_size(p: &Path) -> u64 {
+    fs::read_dir(p)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| {
+                    let path = e.path();
+                    if path.is_dir() {
+                        dir_size(&path)
+                    } else {
+                        e.metadata().map(|m| m.len()).unwrap_or(0)
+                    }
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+fn instance_op(root: &Path, op: &str, d: &V) -> Result<String> {
+    let id = text(&d["id"])?;
+    let path = instance_path(root, id)?;
+    match op {
+        // Worlds and options live here: removing them is the point.
+        "instance_reset" => {
+            if path.is_dir() {
+                fs::remove_dir_all(&path)?;
+            }
+            Ok(format!(
+                "Instance for {id} removed with its worlds and settings."
+            ))
+        }
+        // Only the shared version files: worlds stay, files download again.
+        "instance_repair" => {
+            let dir = root.join("versions").join(game::safe(id)?);
+            if dir.is_dir() {
+                fs::remove_dir_all(&dir)?;
+            }
+            Ok(format!(
+                "{id} files removed. They download again on the next play."
+            ))
+        }
+        _ => bail!("Unknown instance action."),
+    }
+}
 fn perform(c: &Client, root: &Path, op: &str, d: &V) -> Result<String> {
     if let Some(message) = local::dispatch(c, root, op, d)? {
         return Ok(message);
@@ -208,6 +259,7 @@ fn perform(c: &Client, root: &Path, op: &str, d: &V) -> Result<String> {
             };
             game::launch(c, root, row, identity, requested)?;
         }
+        "instance_reset" | "instance_repair" => return instance_op(root, op, d),
         _ => bail!("Unknown action."),
     }
     Ok(String::new())
@@ -296,13 +348,70 @@ async fn action(app: tauri::AppHandle, payload: V) -> Result<V, String> {
         .map_err(|e| format!("{e:#}"))
 }
 #[cfg(windows)]
+#[tauri::command]
+fn instance(app: tauri::AppHandle, id: String) -> Result<V, String> {
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?;
+    let path = instance_path(&root, &id).map_err(|e| format!("{e:#}"))?;
+    let worlds = ["saves", ".minecraft/saves"]
+        .iter()
+        .map(|s| path.join(s))
+        .find(|p| p.is_dir());
+    let world_count = worlds
+        .as_ref()
+        .map(|w| {
+            fs::read_dir(w)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    Ok(json!({
+        "path": path.display().to_string(),
+        "size": dir_size(&path),
+        "exists": path.is_dir(),
+        "worlds": worlds.map(|w| w.display().to_string()),
+        "worldCount": world_count,
+    }))
+}
+#[cfg(windows)]
+#[tauri::command]
+fn open_instance(app: tauri::AppHandle, id: String, target: String) -> Result<(), String> {
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?;
+    let base = instance_path(&root, &id).map_err(|e| format!("{e:#}"))?;
+    let path = match target.as_str() {
+        "root" => base,
+        "worlds" => ["saves", ".minecraft/saves"]
+            .iter()
+            .map(|s| base.join(s))
+            .find(|p| p.is_dir())
+            .context("No worlds folder yet.")
+            .map_err(|e| e.to_string())?,
+        _ => return Err("Unknown folder.".into()),
+    };
+    if !path.is_dir() {
+        return Err("This folder does not exist yet.".into());
+    }
+    open::that(&path).map_err(|e| format!("Cannot open the folder: {e}"))
+}
+#[cfg(windows)]
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             action,
             status,
             snapshot,
-            cancel_signin
+            cancel_signin,
+            instance,
+            open_instance
         ])
         .run(tauri::generate_context!())
         .expect("Cannot start Vale");
