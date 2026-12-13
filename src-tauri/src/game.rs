@@ -8,6 +8,12 @@ use std::{
     sync::atomic::AtomicUsize,
 };
 const JAVA:&str="https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+// authlib-injector redirects the game's authlib to Ely.by. The URL and
+// SHA-256 are pinned to the upstream GitHub release asset digest.
+const INJECTOR_URL: &str =
+    "https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar";
+const INJECTOR_SHA256: &str =
+    "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10";
 pub fn safe(s: &str) -> Result<&str> {
     ensure!(
         !s.split('/')
@@ -86,6 +92,53 @@ impl Fetch<'_> {
     fn json(&self, p: &Path, item: &V) -> Result<V> {
         self.get(p, item)?;
         read(p)
+    }
+    fn sha256(p: &Path) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let out = Sha256::digest(fs::read(p)?);
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut hex = String::with_capacity(64);
+        for &byte in out.iter() {
+            hex.push(HEX[(byte >> 4) as usize] as char);
+            hex.push(HEX[(byte & 15) as usize] as char);
+        }
+        Ok(hex)
+    }
+    /// Pinned authlib-injector for Ely.by sessions. Verified against the
+    /// upstream release digest before use; offline reuses a verified copy.
+    fn injector(&self, root: &Path) -> Result<PathBuf> {
+        let dir = root.join("runtime").join("authlib-injector");
+        let jar = dir.join("authlib-injector.jar");
+        if jar.is_file() && Self::sha256(&jar).is_ok_and(|sum| sum == INJECTOR_SHA256) {
+            return Ok(jar);
+        }
+        ensure!(
+            !self.offline,
+            "Connect once to download authlib-injector for Ely.by."
+        );
+        note("Preparing authlib-injector…");
+        fs::create_dir_all(&dir)?;
+        let target = temp(&jar);
+        let download = || -> Result<()> {
+            let mut res = self.client.get(INJECTOR_URL).send()?.error_for_status()?;
+            let mut out = fs::File::create(&target)?;
+            std::io::copy(&mut res, &mut out)?;
+            out.flush()?;
+            drop(out);
+            ensure!(
+                Self::sha256(&target)? == INJECTOR_SHA256,
+                "Checksum mismatch. Retry the download."
+            );
+            fs::rename(&target, &jar)?;
+            Ok(())
+        };
+        if download().is_err() {
+            if let Err(err) = download() {
+                let _ = fs::remove_file(&target);
+                return Err(err.context(format!("Could not verify {}", jar.display())));
+            }
+        }
+        Ok(jar)
     }
     fn batch(&self, label: &str, files: BTreeMap<PathBuf, V>) -> Result<()> {
         let total = files.len();
@@ -247,20 +300,42 @@ fn unpack(jar: &Path, natives: &Path) -> Result<()> {
 }
 pub enum Identity<'a> {
     Microsoft(&'a auth::Session, bool),
+    Ely(&'a auth::Session),
     Local(&'a local::Player),
 }
 pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64) -> Result<()> {
-    let (name, uuid, token, client, xuid, offline, local) = match identity {
+    let ely = matches!(&identity, Identity::Ely(_));
+    let local = matches!(&identity, Identity::Local(_));
+    // auth_offline shapes the session the game receives; fetch_ok decides
+    // whether missing files may download right now.
+    let (name, uuid, token, client, xuid, auth_offline, fetch_ok) = match &identity {
         Identity::Microsoft(s, cached) => (
             s.player.name.as_str(),
             s.player.id.as_str(),
             s.token.as_str(),
             s.player.client.as_str(),
             s.player.xuid.as_str(),
-            cached,
-            false,
+            *cached,
+            !*cached,
         ),
-        Identity::Local(p) => (p.name.as_str(), p.id.as_str(), "0", "0", "0", true, true),
+        Identity::Ely(s) => (
+            s.player.name.as_str(),
+            s.player.id.as_str(),
+            s.token.as_str(),
+            "0",
+            "0",
+            s.token == "0",
+            s.token != "0",
+        ),
+        Identity::Local(p) => (
+            p.name.as_str(),
+            p.id.as_str(),
+            "0",
+            "0",
+            "0",
+            true,
+            !OFFLINE.load(Ordering::Acquire),
+        ),
     };
     let id = safe(text(&row["id"])?)?;
     let dir = root.join("versions").join(id);
@@ -271,12 +346,15 @@ pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64
     };
     let natives = dir.join("natives");
     ensure!(
-        !offline || dir.join("ready").exists(),
+        fetch_ok || dir.join("ready").exists(),
         "Connect to install {id} first."
     );
     fs::create_dir_all(&natives)?;
     fs::create_dir_all(&game)?;
-    let f = Fetch { client: c, offline };
+    let f = Fetch {
+        client: c,
+        offline: !fetch_ok,
+    };
     let v = f.json(&dir.join("version.json"), row)?;
     let java = f.runtime(root, &v["javaVersion"])?;
     let lib = root.join("libraries");
@@ -355,7 +433,25 @@ pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64
             jvm.extend(["--disableMultiplayer".into(), "--disableChat".into()]);
         }
     }
-    let vars = json!({"natives_directory":path(&natives),"library_directory":path(&lib),"classpath_separator":";","classpath":cp.iter().map(|p|path(p)).collect::<Vec<_>>().join(";"),"launcher_name":"Vale","launcher_version":env!("CARGO_PKG_VERSION"),"auth_player_name":name,"version_name":id,"version_type":v["type"],"auth_uuid":uuid,"auth_access_token":token,"auth_session":if offline{"0".to_string()}else{format!("token:{}:{}",token,uuid)},"clientid":client,"auth_xuid":xuid,"user_type":if local{"legacy"}else{"msa"},"user_properties":"{}","profile_properties":"{}","game_directory":path(&game),"assets_root":path(&assets),"game_assets":path(&legacy),"assets_index_name":index["id"]});
+    if ely {
+        let jar = if fetch_ok {
+            Some(f.injector(root)?)
+        } else {
+            // Offline Ely session: launch single-player with a verified copy
+            // when we have one, and without the agent when we do not.
+            let cached = root
+                .join("runtime")
+                .join("authlib-injector")
+                .join("authlib-injector.jar");
+            let verified = cached.is_file()
+                && Fetch::sha256(&cached).is_ok_and(|sum| sum == INJECTOR_SHA256);
+            verified.then_some(cached)
+        };
+        if let Some(jar) = jar {
+            jvm.insert(0, format!("-javaagent:{}=ely.by", path(&jar)));
+        }
+    }
+    let vars = json!({"natives_directory":path(&natives),"library_directory":path(&lib),"classpath_separator":";","classpath":cp.iter().map(|p|path(p)).collect::<Vec<_>>().join(";"),"launcher_name":"Vale","launcher_version":env!("CARGO_PKG_VERSION"),"auth_player_name":name,"version_name":id,"version_type":v["type"],"auth_uuid":uuid,"auth_access_token":token,"auth_session":if auth_offline{"0".to_string()}else{format!("token:{}:{}",token,uuid)},"clientid":client,"auth_xuid":xuid,"user_type":if local||ely{"legacy"}else{"msa"},"user_properties":"{}","profile_properties":"{}","game_directory":path(&game),"assets_root":path(&assets),"game_assets":path(&legacy),"assets_index_name":index["id"]});
     for value in &mut jvm {
         for (k, replacement) in vars.as_object().unwrap() {
             *value = value.replace(
@@ -368,13 +464,15 @@ pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64
             "Unsupported launch variable for {id}."
         );
     }
+    // Every required file is present and verified: mark the version
+    // complete so offline launches and the installed badge accept it.
+    write(&dir.join("ready"), b"verified")?;
     if local {
         #[cfg(windows)]
         return local::run(&java, &dir, &game, &lib, &assets, &jvm);
         #[cfg(not(windows))]
         bail!("Local play needs Windows AppContainer.");
     }
-    write(&dir.join("ready"), b"verified")?;
     note(&format!("Starting {id}…"));
     let mut cmd = Command::new(java);
     cmd.current_dir(&game)
@@ -391,7 +489,7 @@ pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64
         .context("Could not start the local Java runtime.")?;
     note(&format!(
         "Minecraft {id} is running{}",
-        if offline { " · Offline" } else { "" }
+        if auth_offline && !local { " · Offline" } else { "" }
     ));
     let result = child.wait()?;
     ensure!(

@@ -54,26 +54,40 @@ pub fn installed(root: &Path, id: &str) -> bool {
         .all(|f| dir.join(f).is_file())
 }
 fn perform(c: &Client, root: &Path, op: &str, d: &V, player: Player) -> Result<String> {
-    OFFLINE.store(true, Ordering::Release);
     match op {
-        "start" | "offline" => {}
+        "start" => {
+            // Refresh the cached library when it exists (or when the last
+            // check said we were online), but never block startup on the
+            // network: a first offline run loads versions through Reconnect.
+            if root.join("manifest.json").is_file() || !OFFLINE.load(Ordering::Acquire) {
+                let _ = index(c, root);
+            }
+        }
+        "offline" => OFFLINE.store(true, Ordering::Release),
+        "sync" => {
+            index(c, root)?;
+            ensure!(
+                !OFFLINE.load(Ordering::Acquire),
+                "Still offline. Check your connection, then try again."
+            );
+        }
         "leave_local" => Player::leave(root)?,
         "play" => {
             let id = text(&d["id"])?;
-            ensure!(
-                installed(root, id),
-                "Local profiles can only play games already installed in Vale."
-            );
             let rows: V = serde_json::from_slice(
-                &fs::read(root.join("manifest.json")).context("No cached version library.")?,
+                &fs::read(root.join("manifest.json"))
+                    .context("Connect to load the version library, then choose Reconnect.")?,
             )?;
             let row = rows["versions"]
                 .as_array()
                 .and_then(|rows| rows.iter().find(|r| r["id"] == id))
-                .context("Version not found in the saved library.")?;
+                .context("Choose a listed version.")?;
             let ram = memory::checked(d["ram"].as_u64().unwrap_or_default(), memory::installed())?;
+            // While connected, missing files download and verify like any
+            // other install; offline launches need a completed installation.
             game::launch(c, root, row, game::Identity::Local(&player), ram)?;
         }
+        "login" | "login_ely" => bail!("Leave the local profile first to sign in."),
         _ => bail!("Not available in local mode. Leave the local profile first."),
     }
     Ok(String::new())
@@ -82,12 +96,10 @@ fn perform(c: &Client, root: &Path, op: &str, d: &V, player: Player) -> Result<S
 pub fn dispatch(c: &Client, root: &Path, op: &str, d: &V) -> Result<Option<String>> {
     if op == "local_login" {
         Player::select(root, d["nickname"].as_str().unwrap_or_default())?;
-        OFFLINE.store(true, Ordering::Release);
         return Ok(Some(String::new()));
     }
     if op == "leave_local" && root.join(FILE).is_file() {
         Player::leave(root)?;
-        OFFLINE.store(true, Ordering::Release);
         return Ok(Some(String::new()));
     }
     Player::load(root)?
@@ -192,7 +204,7 @@ mod tests {
         assert!(dispatch(&c, &r, "start", &V::Null)?.is_some());
         for op in [
             "login",
-            "sync",
+            "login_ely",
             "upload",
             "logout",
             "offline_login",

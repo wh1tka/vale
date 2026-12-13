@@ -6,9 +6,19 @@ Independent launcher for Minecraft: Java Edition. Not an official Minecraft prod
 
 Extract the portable ZIP including WebView2Loader.dll and open Vale.exe. Choose **Play → Local profile · No Microsoft account**. Enter a nickname (3–16 ASCII letters, digits or underscores) and select **Continue offline**. The profile is remembered locally. You can switch names or leave it without removing worlds or signing out a linked Microsoft account. Saved worlds are separate per case-sensitive name and game version in `%LOCALAPPDATA%\app.vale.javalauncher\local-worlds`. Use the exact same name to return to a world.
 
-A profile can be created on first use without credentials, an app ID or a network connection. Local play requires an existing, complete Vale game installation (including cached metadata, assets and Java); it does not install games or import `.minecraft`. This ZIP contains no game files. Use only with games you are entitled to use. If there are no installed games, Play is disabled. A new installation or repair still needs the online account flow below.
+A profile can be created on first use without credentials, an app ID or a network connection. While connected, a local profile downloads and verifies any listed version, its assets and its Java runtime directly from Mojang; nothing is imported from `.minecraft` and no account is used for it. Offline, only versions already installed in Vale launch. This ZIP contains no game files. Use only with games you are entitled to use.
 
-Local mode deliberately disables online actions, including changing the remote skin. Java is launched only via a Windows AppContainer with no network capabilities. Unsupported isolation stops launch instead of running with unrestricted network access. Some game versions may still display multiplayer buttons. Windows game compatibility and network isolation have not yet been tested on real hardware. The existing cached Microsoft mode is different and does not use this container.
+Local mode deliberately disables account actions, including changing the remote skin, and its session is not a Microsoft-licensed one: the game runs with an offline identity (legacy user type and, where the client supports them, multiplayer and chat flags), so servers that require a Microsoft account reject it by construction. Java is launched only via a Windows AppContainer with no network capabilities. Unsupported isolation stops launch instead of running with unrestricted network access. Some game versions may still display multiplayer buttons. Windows game compatibility and network isolation have not yet been tested on real hardware. The existing cached Microsoft mode is different and does not use this container.
+
+## Three ways to play
+
+Settings lists the available sign-in options, each with its own icon, and hides the ones that no longer apply:
+
+- **Create offline account** — shown until a local profile exists. Opens the nickname form on Play. Single-player only; versions download while connected.
+- **Login via Ely.by** — hidden once any account (Ely.by or Microsoft) is saved. Enter your Ely.by login and password, plus an optional two-factor code; the credentials go straight to `authserver.ely.by` over HTTPS and are never stored — only the access and client tokens reach Windows Credential Manager. The first online Ely.by launch downloads a pinned `authlib-injector` jar (SHA-256 verified against the upstream GitHub release) so the game talks to Ely.by for sessions and skins. An Ely.by session has no Microsoft entitlements: skin upload stays Microsoft-only, and Microsoft-licensed services are unavailable.
+- **Login Via Microsoft** — hidden once any account is saved. Requires your own Entra application (client) ID as described below; entitlements, cached offline sign-in and skin upload work as before.
+
+Exactly one online account is kept at a time; sign out to switch providers. A local profile and a saved online account can coexist — the local profile is active until you leave it.
 
 ## Online account and cached Microsoft profile
 

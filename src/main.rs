@@ -105,10 +105,29 @@ struct Ui {
     ram: RwSignal<u32>,
     skin: RwSignal<String>,
     slim: RwSignal<bool>,
+    editing: RwSignal<bool>,
+    ely_form: RwSignal<bool>,
+    ely_user: RwSignal<String>,
+    ely_pass: RwSignal<String>,
+    ely_otp: RwSignal<String>,
 }
 impl Ui {
     fn local(self) -> bool {
         self.state.with(|s| s["local"] == true)
+    }
+    fn provider(self) -> String {
+        self.state
+            .with(|s| s["provider"].as_str().unwrap_or_default().into())
+    }
+    fn has_account(self) -> bool {
+        self.state.with(|s| s["hasAccount"] == true)
+    }
+    fn library_empty(self) -> bool {
+        self.state
+            .with(|s| s["versions"].as_array().is_none_or(|v| v.is_empty()))
+    }
+    fn valid_ely(self) -> bool {
+        self.ely_user.with(|u| !u.trim().is_empty()) && self.ely_pass.with(|p| !p.is_empty())
     }
     fn valid_nick(self) -> bool {
         self.nickname.with(|name| {
@@ -146,7 +165,10 @@ impl Ui {
         self.busy.set(true);
         self.error.set(String::new());
         self.progress.set(json!({"label":"Checking…"}));
-        let data = json!({"op":op,"nickname":self.nickname.get_untracked(),"id":self.selected.get_untracked(),"ram":self.ram.get_untracked(),"client":self.client.get_untracked(),"slim":self.slim.get_untracked(),"skin":if op=="upload"{self.skin.get_untracked()}else{String::new()}});
+        let data = json!({"op":op,"nickname":self.nickname.get_untracked(),"id":self.selected.get_untracked(),"ram":self.ram.get_untracked(),"client":self.client.get_untracked(),"slim":self.slim.get_untracked(),"skin":if op=="upload"{self.skin.get_untracked()}else{String::new()},"username":self.ely_user.get_untracked(),"password":self.ely_pass.get_untracked(),"otp":self.ely_otp.get_untracked()});
+        // Credentials exist only inside this request.
+        self.ely_pass.set(String::new());
+        self.ely_otp.set(String::new());
         spawn_local(async move {
             while self.busy.get_untracked() {
                 TimeoutFuture::new(180).await;
@@ -161,6 +183,10 @@ impl Ui {
         spawn_local(async move {
             match rpc("action", data).await {
                 Ok(v) => {
+                    if op == "login_ely" {
+                        self.ely_form.set(false);
+                        self.ely_user.set(String::new());
+                    }
                     self.accept(v);
                 }
                 Err(e) => {
@@ -213,10 +239,9 @@ impl Ui {
 #[component]
 fn Play(u: Ui) -> impl IntoView {
     let picker = RwSignal::new(false);
-    let editing = RwSignal::new(false);
     let login = move || {
         if u.valid_nick() && !u.busy.get() {
-            editing.set(false);
+            u.editing.set(false);
             u.run("local_login");
         }
     };
@@ -236,8 +261,6 @@ fn Play(u: Ui) -> impl IntoView {
             } else {
                 "Working…"
             }
-        } else if u.local() && !u.installed() {
-            "Nothing to launch"
         } else if u.val("name").is_empty() {
             if u.client.get().is_empty() {
                 "Set up Microsoft sign-in"
@@ -254,32 +277,32 @@ fn Play(u: Ui) -> impl IntoView {
     };
     view! {
 
-    <section class="card launch" class:editing=move ||editing.get()>
-    <Show when=move ||editing.get()>
-    <div class="line"><h1>"Local profile"</h1><button class="cancel" on:click=move |_|editing.set(false)>"Cancel"</button></div>
+    <section class="card launch" class:editing=move ||u.editing.get()>
+    <Show when=move ||u.editing.get()>
+    <div class="line"><h1>"Local profile"</h1><button class="cancel" on:click=move |_|u.editing.set(false)>"Cancel"</button></div>
     <label for="nickname">"Player name"</label>
-    <input id="nickname" type="text" maxlength="16" placeholder="Your nickname" autofocus autocomplete="off" spellcheck="false" prop:value=move ||u.nickname.get() on:input=move |e|u.nickname.set(event_target_value(&e)) on:keydown=move |e|match e.key().as_str(){"Enter"=>login(),"Escape"=>editing.set(false),_=>()}/>
+    <input id="nickname" type="text" maxlength="16" placeholder="Your nickname" autofocus autocomplete="off" spellcheck="false" prop:value=move ||u.nickname.get() on:input=move |e|u.nickname.set(event_target_value(&e)) on:keydown=move |e|match e.key().as_str(){"Enter"=>login(),"Escape"=>u.editing.set(false),_=>()}/>
     <small class="guide">"3–16 letters (A–Z), numbers or underscores."</small>
-    <div class="hint">"Single-player only. Use versions installed in Vale. Worlds are saved separately for each name."</div>
+    <div class="hint">"Single-player only. Versions download on first play while connected. Worlds are saved separately for each name."</div>
     <button class="primary" disabled=move ||!u.valid_nick()||u.busy.get() on:click=move |_|login()>"Continue offline"</button>
     </Show>
-    <Show when=move ||!editing.get()>
+    <Show when=move ||!u.editing.get()>
     <div class="line"><h1>"Minecraft"</h1><span class="edition">"Java Edition"</span></div>
     <button class="version" disabled=move ||u.busy.get()||u.selected.get().is_empty() on:click=move |_|picker.set(true)>
-    <span>{move ||if u.selected.get().is_empty(){if u.local(){"No installed versions".to_string()}else{"Version library".to_string()}}else{u.selected.get()}}</span>
+    <span>{move ||if u.selected.get().is_empty(){"Version library".to_string()}else{u.selected.get()}}</span>
     <small>{move ||u.state.with(|s|s["versions"].as_array().and_then(|v|v.iter().find(|r|r[0]==u.selected.get())).and_then(|r|r[1].as_str()).unwrap_or_default().replace('_'," "))}{move ||if u.installed(){" · Installed"}else{""}}</small>
     <svg width="16" height="16" viewBox="0 0 16 16"><path d="m3 6 5 5 5-5"/></svg></button>
     <button class="primary" disabled=move ||u.busy.get()||(u.offline()&&u.val("name").is_empty())||(!u.val("name").is_empty()&&(u.max_ram()==0||u.selected.get().is_empty()||u.offline()&&!u.installed())) on:click=move |_|{
     if u.val("name").is_empty(){if u.client.get().is_empty(){u.page.set(2);}else{u.run("login");}}else{u.run("play");}}>{label}</button>
-    <div class="account">{move ||if u.busy.get(){String::new()}else if u.val("name").is_empty(){if u.offline(){"Use a local profile to play offline".into()}else{"Use Microsoft for online features".into()}}else if u.max_ram()==0{"Cannot read physical RAM. Restart Vale.".into()}else if u.local()&&!u.installed(){format!("{} · No game installed in Vale yet",u.val("name"))}else if u.offline()&&!u.installed(){"Offline · Connect to install this version".into()}else{format!("{}   ·   {} GB RAM",u.val("name"),u.ram.get())}}</div>
+    <div class="account">{move ||if u.busy.get(){String::new()}else if u.val("name").is_empty(){if u.offline(){"Use a local profile to play offline".into()}else{"Choose how to play in Settings".into()}}else if u.max_ram()==0{"Cannot read physical RAM. Restart Vale.".into()}else if u.offline()&&!u.installed(){"Offline · Connect to install this version".into()}else if u.local()&&!u.installed(){format!("{} · Not installed",u.val("name"))}else{format!("{}   ·   {} GB RAM",u.val("name"),u.ram.get())}}</div>
     <Show when=move ||!u.busy.get()>
-    <Show when=move ||u.local()><div class="local-controls"><button on:click=move |_|editing.set(true)>"Switch name"</button><button on:click=move |_|u.run("leave_local")>"Leave profile"</button></div></Show>
-    <Show when=move ||!u.local()><button class="mode" on:click=move |_|{u.error.set(String::new());editing.set(true);}>"Local profile · No Microsoft account"</button></Show>
+    <Show when=move ||u.local()><div class="local-controls"><button on:click=move |_|u.editing.set(true)>"Switch name"</button><button on:click=move |_|u.run("leave_local")>"Leave profile"</button></div></Show>
+    <Show when=move ||!u.local()><button class="mode" on:click=move |_|{u.error.set(String::new());u.editing.set(true);}>"Local profile · No Microsoft account"</button></Show>
     </Show>
-    <Show when=move ||!u.local()&&!u.busy.get()&&(u.offline()||!u.val("name").is_empty())>
-    <button class="mode" on:click=move |_|u.run(if u.offline(){"sync"}else{"offline_login"})>
+    <Show when=move ||!u.busy.get()&&(u.offline()||u.library_empty()||(!u.val("name").is_empty()&&!u.local()&&u.provider()=="msa"))>
+    <button class="mode" on:click=move |_|u.run(if u.offline()||u.library_empty(){"sync"}else{"offline_login"})>
     <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M2 7Q10 0 18 7M5 10Q10 5 15 10M8 13Q10 11 12 13M10 16h.1"/><path d=move ||if u.offline(){""}else{"M2 2 18 18"}/></svg>
-    {move ||if u.offline(){"Reconnect"}else{"Use cached Microsoft profile"}}</button></Show>
+    {move ||if u.offline(){"Reconnect"}else if u.library_empty(){"Refresh library"}else{"Use cached Microsoft profile"}}</button></Show>
     </Show>
     </section>
     <Show when=move ||picker.get()>
@@ -327,8 +350,8 @@ fn Wardrobe(u: Ui) -> impl IntoView {
         <input type="range" min="-180" max="180" value="-26" aria-label="Rotate preview" on:input=move |e|yaw.set(event_target_value(&e).parse().unwrap_or_default())/></div>
         <div class="tools"><h1>"Wardrobe"</h1><p>"Choose a 64 × 64 PNG to preview your skin."</p><label class="field">"Choose PNG"<input type="file" accept="image/png" on:change=load/></label><small>{move ||name.get()}</small>
         <div class="segment"><button class:active=move ||!u.slim.get() on:click=move |_|u.slim.set(false)>"Classic"</button><button class:active=move ||u.slim.get() on:click=move |_|u.slim.set(true)>"Slim"</button></div>
-        <div class="hint">{move ||if u.offline(){"Offline · Preview only"}else if u.val("name").is_empty(){"Sign in to upload a skin"}else{"Applies to your Java Edition profile"}}</div>
-        <button class="primary" disabled=move ||u.busy.get()||u.skin.get().is_empty()||u.offline()||u.val("name").is_empty() on:click=move |_|u.run("upload")>"Upload skin"</button>
+        <div class="hint">{move ||if u.local(){"Local profile · Preview only"}else if u.provider()=="ely"{"Ely.by · Preview only"}else if u.offline(){"Offline · Preview only"}else if u.val("name").is_empty(){"Sign in to upload a skin"}else{"Applies to your Java Edition profile"}}</div>
+        <button class="primary" disabled=move ||u.busy.get()||u.skin.get().is_empty()||u.offline()||u.local()||u.val("name").is_empty()||u.provider()!="msa" on:click=move |_|u.run("upload")>"Upload skin"</button>
     </div></section>}
 }
 #[component]
@@ -340,15 +363,43 @@ fn Settings(u: Ui) -> impl IntoView {
         save("ram",&ram.to_string());u.ram.set(ram);
     }/>
     <small class="ram-info">{move ||match u.max_ram(){0 if u.busy.get()=>"Reading physical memory…".into(),0=>"Unable to read physical RAM. Restart Vale to continue.".into(),max if u.ram.get()==max=>format!("Limit: {max} GB · Leave some memory for Windows to avoid slowdowns."),max=>format!("Limit: {max} GB of physical RAM · Leave some memory for Windows.")}}</small>
-    <hr/><div class="line"><h2>{move ||if u.val("name").is_empty(){"Microsoft · Not signed in".into()}else{u.val("name")}}</h2>
-    <Show when=move ||u.local()><button disabled=move ||u.busy.get() on:click=move |_|u.run("leave_local")>"Leave local profile"</button></Show>
-    <Show when=move ||!u.local()><button disabled=move ||u.busy.get() on:click=move |_|u.run("sync")>{move ||if u.offline(){"Reconnect"}else{"Refresh library"}}</button></Show></div>
-    <Show when=move ||u.local()><small>"Local profile · Single-player only. Online services and downloads are unavailable."</small></Show>
-    <Show when=move ||u.val("name").is_empty()>
-    <label>"Public application ID"<input type="text" placeholder="Microsoft Entra client ID" prop:value=move ||u.client.get() on:input=move |e|{let v=event_target_value(&e).trim().to_string();save("client",&v);u.client.set(v);}/></label>
+    <hr/><div class="line"><h2>{move ||if u.val("name").is_empty(){"How to play".to_string()}else{u.val("name")}}</h2>
+    <Show when=move ||u.local()><button disabled=move ||u.busy.get() on:click=move |_|u.run("leave_local")>"Leave profile"</button></Show>
+    <Show when=move ||!u.local()&&!u.val("name").is_empty()><button disabled=move ||u.busy.get() on:click=move |_|u.run("sync")>{move ||if u.offline(){"Reconnect"}else{"Refresh library"}}</button></Show></div>
+    <Show when=move ||u.local()><small>"Local profile · Single-player only. Versions download while connected; online services stay off."</small></Show>
+    <Show when=move ||!u.local()&&!u.val("name").is_empty()>
+    <small>{move ||if u.provider()=="ely"{"Ely.by account · Session tokens are kept in Windows Credential Manager."}else{"Microsoft account · Refresh credentials are kept in Windows Credential Manager."}}</small>
+    <div class="line">
+    <Show when=move ||u.provider()=="msa"><button disabled=move ||u.busy.get()||u.offline() on:click=move |_|u.run("offline_login")>"Sign in offline"</button></Show>
+    <button disabled=move ||u.busy.get() on:click=move |_|u.run("logout")>"Sign out"</button></div></Show>
+    <Show when=move ||!u.local()>
+    <button class="signin" disabled=move ||u.busy.get() on:click=move |_|{u.page.set(0);u.editing.set(true);}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="8" r="3.5"/><path d="M3.5 19.5c.7-3.5 3.2-5.4 6-5.4s5.3 1.9 6 5.4"/><path d="M18.5 6.5v6M15.5 9.5h6"/></svg>
+    <span><b>"Create offline account"</b><small>"Single-player under your own nickname · no account required"</small></span></button></Show>
+    <Show when=move ||!u.has_account()>
+    <button class="signin" disabled=move ||u.busy.get() on:click=move |_|u.ely_form.update(|f|*f=!*f)>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 6.5H8.75M17 12H9.75M17 17.5H8.75M8.75 6.5v11"/></svg>
+    <span><b>"Login via Ely.by"</b><small>"Ely.by network · servers and skins through ely.by"</small></span></button>
+    <Show when=move ||u.ely_form.get()>
+    <div class="ely-form">
+    <label>"Ely.by login"<input type="text" maxlength="64" placeholder="Nickname or e-mail" autocomplete="username" prop:value=move ||u.ely_user.get() on:input=move |e|u.ely_user.set(event_target_value(&e)) on:keydown=move |e|if e.key()=="Enter"&&u.valid_ely(){u.run("login_ely")}/></label>
+    <label>"Password"<input type="password" maxlength="128" autocomplete="current-password" prop:value=move ||u.ely_pass.get() on:input=move |e|u.ely_pass.set(event_target_value(&e)) on:keydown=move |e|if e.key()=="Enter"&&u.valid_ely(){u.run("login_ely")}/></label>
+    <label>"Two-factor code · optional"<input type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" prop:value=move ||u.ely_otp.get() on:input=move |e|u.ely_otp.set(event_target_value(&e)) on:keydown=move |e|if e.key()=="Enter"&&u.valid_ely(){u.run("login_ely")}/></label>
+    <div class="line"><button class="cancel" on:click=move |_|{u.ely_form.set(false);u.ely_pass.set(String::new());u.ely_otp.set(String::new());}>"Cancel"</button>
+    <button class="secondary" disabled=move ||u.busy.get()||!u.valid_ely() on:click=move |_|u.run("login_ely")>"Sign in"</button></div>
+    <small>"The password goes straight to Ely.by and is never stored. Need an account? Create one at " <a href="https://ely.by" target="_blank" rel="noreferrer">"Ely.by"</a>"."</small>
+    </div></Show>
+    <button class="signin" disabled=move ||u.busy.get() on:click=move |_|{
+        if u.client.get().trim().is_empty(){
+            u.error.set("Enter your Microsoft Entra application (client) ID below.".into());
+            if let Some(el)=document().get_element_by_id("client-id"){let el:HtmlElement=el.unchecked_into();let _=el.focus();}
+        }else{u.run("login");}
+    }>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill-mark" d="M4.5 4.5h6.2v6.2H4.5zM13.3 4.5h6.2v6.2h-6.2zM4.5 13.3h6.2v6.2H4.5zM13.3 13.3h6.2v6.2h-6.2z"/></svg>
+    <span><b>"Login Via Microsoft"</b><small>"Official Minecraft Java Edition account"</small></span></button>
+    <label>"Public application ID"<input id="client-id" type="text" placeholder="Microsoft Entra client ID" prop:value=move ||u.client.get() on:input=move |e|{let v=event_target_value(&e).trim().to_string();save("client",&v);u.client.set(v);}/></label>
     <small>"Requires an approved Minecraft Services app with public client flows enabled. Never enter a secret."</small>
-    <button class="secondary" disabled=move ||u.busy.get()||u.offline()||u.client.get().is_empty() on:click=move |_|u.run("login")>"Sign in with Microsoft"</button></Show>
-    <Show when=move ||!u.local()&&!u.val("name").is_empty()><div class="line"><button disabled=move ||u.busy.get()||u.offline() on:click=move |_|u.run("offline_login")>"Sign in offline"</button><button disabled=move ||u.busy.get() on:click=move |_|u.run("logout")>"Sign out"</button></div></Show>
+    </Show>
     <small>"Vale · Independent launcher. Not affiliated with Mojang or Microsoft."</small></section>}
 }
 #[component]
@@ -375,6 +426,11 @@ fn App() -> impl IntoView {
         ram: RwSignal::new(pref("ram").parse::<u32>().unwrap_or(4).max(1)),
         skin: RwSignal::new(String::new()),
         slim: RwSignal::new(false),
+        editing: RwSignal::new(false),
+        ely_form: RwSignal::new(false),
+        ely_user: RwSignal::new(String::new()),
+        ely_pass: RwSignal::new(String::new()),
+        ely_otp: RwSignal::new(String::new()),
     };
     let offline = window_event_listener(leptos::ev::offline, move |_| {
         if !u.busy.get_untracked() {
@@ -386,7 +442,7 @@ fn App() -> impl IntoView {
     view! {<div id="app" class:dark=move ||dark.get()>
     <header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><path fill="currentColor" d="M1 24 10 7l10 17zM16 14l5-6 10 16H23z"/></svg>"Vale"</div>
     <nav class="segment">{["Play","Wardrobe","Settings"].into_iter().enumerate().map(|(i,t)|view!{<button class:active=move ||u.page.get()==i as u8 on:click=move |_|u.page.set(i as u8)>{t}</button>}).collect_view()}</nav>
-    <div class="right"><Show when=move ||u.offline()><span class="badge">{move ||if u.local(){"Local · Offline"}else{"Offline"}}</span></Show><button id="theme" aria-label="Switch theme" on:click=move |_|swap(dark)><span id="glyph" aria-hidden="true"><span class="sun"><i></i></span><span class="moon"><i></i></span></span></button></div></header>
+    <div class="right"><Show when=move ||u.offline()||u.local()><span class="badge">{move ||if u.local(){if u.offline(){"Local · Offline"}else{"Local"}}else{"Offline"}}</span></Show><button id="theme" aria-label="Switch theme" on:click=move |_|swap(dark)><span id="glyph" aria-hidden="true"><span class="sun"><i></i></span><span class="moon"><i></i></span></span></button></div></header>
     <main><div class="land" class:quiet=move ||u.page.get()!=0 aria-hidden="true" inner_html=scene::landscape()></div>{move ||match u.page.get(){1=>view!{<Wardrobe u/>}.into_any(),2=>view!{<Settings u/>}.into_any(),_=>view!{<Play u/>}.into_any()}}</main>
     <Show when=move ||u.busy.get()><div class="notice" role="status"><strong>{move ||u.progress.with(|v|v["label"].as_str().unwrap_or("Checking…").to_string())}</strong>
     <Show when=move ||u.progress.with(|v|v["signing"]==true)><button on:click=move |_|spawn_local(async move {if let Err(e)=rpc("cancel_signin",V::Null).await{u.error.set(e);}})>"Cancel"</button></Show>

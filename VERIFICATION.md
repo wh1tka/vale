@@ -1,3 +1,10 @@
+# Sign-in options and offline library · working notes
+
+- Made in an environment without a Rust toolchain and without Windows: `cargo check` / `cargo test` were NOT run for these changes. The diff was reviewed manually; treat compilation and tests as pending until the normal checks below pass on a dev machine.
+- Design verified through static HTML renders of the shipped `style.css` (Settings in four account states, light and dark) captured under `review/signin-*.png`. The renders mirror the markup structure but are not the compiled Leptos UI and not a running Tauri window.
+- Ely.by behaviour follows the published launcher protocol (authserver.ely.by authenticate/refresh, optional `password:token` two-factor). Live sign-in, token rotation and an actual game session on Ely.by servers were not exercised. The pinned authlib-injector URL and SHA-256 come from the upstream GitHub release asset digest (v1.2.8).
+- Offline-library behaviour (manifest refresh on start, Reconnect, download on first local play, offline gate via the `ready` marker) is code-reviewed only; no install or offline launch was run here.
+
 # Vale 0.1.2 · Local player preview
 
 - Cross-built Windows x64 portable release from Linux. Matched embedded files against Trunk production output; cargo check passed on wasm32. GNU cross-link needed mixed-case aliases for the MinGW system import libraries Userenv, Advapi32, Kernel32; no non-system libraries added to the ZIP for this workaround.

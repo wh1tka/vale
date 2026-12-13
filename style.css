@@ -63,3 +63,17 @@ button:disabled,.primary:disabled{background:var(--field);color:var(--soft);opac
 
 @media(prefers-reduced-motion:reduce){#app #glyph span{transition:opacity 150ms linear!important}}
 .launch.editing{gap:13px;margin-bottom:clamp(48px,9vh,120px)}.editing label{margin-top:6px;font-weight:600}.editing #nickname{height:46px;font-size:16px;border:1px solid var(--line)}.guide{margin-top:-7px}.editing .cancel{background:transparent;color:var(--accent)}.local-controls{display:grid;grid-template-columns:1fr 1fr;gap:10px}.local-controls button{min-height:40px}.launch .mode{font-size:14px}
+
+/* Three ways to play: account rows with a leading icon. */
+.signin{display:flex;align-items:center;gap:14px;width:100%;min-height:60px;padding:9px 16px;border-radius:14px;text-align:left}
+.signin svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--accent)}
+.signin .fill-mark{fill:currentColor;stroke:none}
+.signin span{display:grid;gap:2px}
+.signin b{font-size:15px;font-weight:600}
+.signin small{font-weight:450}
+input[type=password]{display:block;width:100%;cursor:text;height:44px;font-weight:400}
+.ely-form{display:grid;gap:10px;padding:14px 16px;border:1px dashed var(--line);border-radius:14px;background:var(--field)}
+.ely-form label{display:grid;gap:6px;font-weight:600;font-size:13px}
+.ely-form input[type=text],.ely-form input[type=password]{height:42px;margin-top:0;font-weight:400}
+.ely-form .cancel{background:transparent;color:var(--accent)}
+.ely-form a{color:var(--accent)}
