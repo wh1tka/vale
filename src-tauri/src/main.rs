@@ -1,0 +1,299 @@
+#![cfg_attr(all(test, not(windows)), allow(dead_code))]
+#![windows_subsystem = "windows"]
+mod auth;
+mod game;
+mod local;
+mod memory;
+use anyhow::{bail, ensure, Context, Result};
+use reqwest::blocking::Client;
+use serde_json::{json, Value as V};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        LazyLock, Mutex,
+    },
+    time::Duration,
+};
+#[cfg(windows)]
+use tauri::Manager;
+const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+static PROGRESS: Mutex<V> = Mutex::new(V::Null);
+static STATE: LazyLock<Mutex<V>> = LazyLock::new(|| Mutex::new(json!({"offline":true})));
+static CANCEL_SIGNIN: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+#[tauri::command]
+fn cancel_signin() {
+    CANCEL_SIGNIN.store(true, Ordering::Release);
+}
+static LOCK: Mutex<()> = Mutex::new(());
+static OFFLINE: AtomicBool = AtomicBool::new(true);
+fn note(msg: &str) {
+    *PROGRESS.lock().unwrap() = json!({"label":msg});
+}
+fn text(v: &V) -> Result<&str> {
+    v.as_str()
+        .filter(|s| !s.is_empty())
+        .context("Incomplete service response. Reconnect and retry.")
+}
+fn network(e: &anyhow::Error) -> bool {
+    e.chain()
+        .filter_map(|x| x.downcast_ref::<reqwest::Error>())
+        .any(|e| e.is_connect() || e.is_timeout())
+}
+#[cfg(windows)]
+#[tauri::command]
+fn status() -> V {
+    PROGRESS.lock().unwrap().clone()
+}
+#[cfg(windows)]
+#[tauri::command]
+fn snapshot() -> V {
+    STATE.lock().unwrap().clone()
+}
+fn index(c: &Client, root: &Path) -> Result<V> {
+    note("Loading Mojang’s version library…");
+    let path = root.join("manifest.json");
+    let request = (|| -> Result<V> {
+        let m = c
+            .get(MANIFEST)
+            .timeout(Duration::from_secs(12))
+            .send()?
+            .error_for_status()?
+            .json::<V>()?;
+        ensure!(
+            m["versions"].as_array().is_some_and(|a| !a.is_empty()),
+            "Empty Mojang library."
+        );
+        Ok(m)
+    })();
+    match request {
+        Ok(m) => {
+            game::write(&path, &serde_json::to_vec(&m)?)?;
+            OFFLINE.store(false, Ordering::Release);
+            Ok(m)
+        }
+        Err(_) => {
+            OFFLINE.store(true, Ordering::Release);
+            Ok(serde_json::from_slice(&fs::read(path).context(
+                "Connect to load the version library, then choose Settings → Reconnect.",
+            )?)?)
+        }
+    }
+}
+fn enter_offline(root: &Path, verified: bool) -> Result<()> {
+    ensure!(
+        verified,
+        "Sign in online once with a Java Edition account before using offline sign-in."
+    );
+    ensure!(
+        root.join("manifest.json").is_file(),
+        "Reconnect to cache the version library first."
+    );
+    game::write(&root.join("offline-mode"), b"local")?;
+    OFFLINE.store(true, Ordering::Release);
+    Ok(())
+}
+fn leave_offline(root: &Path) -> Result<()> {
+    match fs::remove_file(root.join("offline-mode")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+fn perform(c: &Client, root: &Path, op: &str, d: &V) -> Result<String> {
+    if let Some(message) = local::dispatch(c, root, op, d)? {
+        return Ok(message);
+    }
+    let offline = OFFLINE.load(Ordering::Acquire);
+    match op {
+        "start" if root.join("offline-mode").is_file() && auth::saved()?.is_some() => {
+            OFFLINE.store(true, Ordering::Release);
+        }
+        "start" if !root.join("manifest.json").is_file() && auth::saved()?.is_none() => {
+            // A first-run local profile must not wait on a network connection.
+            OFFLINE.store(false, Ordering::Release);
+        }
+        "start" | "sync" => {
+            index(c, root)?;
+            if !OFFLINE.load(Ordering::Acquire) {
+                leave_offline(root)?;
+            } else if op == "sync" {
+                bail!("Still offline. Check your connection, then try again.");
+            }
+        }
+        "offline_login" => enter_offline(root, auth::saved()?.is_some())?,
+        "offline" => OFFLINE.store(true, Ordering::Release),
+        "logout" => {
+            auth::clear()?;
+            leave_offline(root)?;
+        }
+        "login" => {
+            if offline || !root.join("manifest.json").is_file() {
+                index(c, root)?;
+            }
+            ensure!(
+                !OFFLINE.load(Ordering::Acquire),
+                "Reconnect before signing in."
+            );
+            auth::online(c, text(&d["client"])?, None)?;
+            leave_offline(root)?;
+            return Ok("Signed in. Choose Play to launch.".into());
+        }
+        "play" | "upload" => {
+            let requested = d["ram"].as_u64().unwrap_or(0);
+            if op == "play" {
+                memory::checked(requested, memory::installed())?;
+            }
+            let a = auth::saved()?.context("Sign in with a licensed Microsoft account first.")?;
+            let session = if offline {
+                None
+            } else {
+                match auth::online(c, &a.client, Some(&a)) {
+                    Ok(s) => Some(s),
+                    Err(e) if network(&e) => {
+                        OFFLINE.store(true, Ordering::Release);
+                        None
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            if op == "upload" {
+                auth::upload(
+                    c,
+                    session
+                        .as_ref()
+                        .context("Offline · Reconnect to upload skins.")?,
+                    d,
+                )?;
+                return Ok("Skin uploaded.".into());
+            }
+            let offline = session.is_none();
+            let s = session.unwrap_or(auth::Session {
+                player: a,
+                token: "0".into(),
+            });
+            let list: V = serde_json::from_slice(&fs::read(root.join("manifest.json"))?)?;
+            let row = list["versions"]
+                .as_array()
+                .context("Reconnect to refresh the library.")?
+                .iter()
+                .find(|x| x["id"] == d["id"])
+                .context("Choose a listed version.")?;
+            game::launch(
+                c,
+                root,
+                row,
+                game::Identity::Microsoft(&s, offline),
+                requested,
+            )?;
+        }
+        _ => bail!("Unknown action."),
+    }
+    Ok(String::new())
+}
+fn publish(root: &Path, message: &str) -> Result<V> {
+    let local = local::Player::load(root)?;
+    let name = match &local {
+        Some(p) => Some(p.name.clone()),
+        None => auth::saved()?.map(|p| p.name),
+    };
+    let manifest: V = fs::read(root.join("manifest.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let mut versions = vec![];
+    let mut installed = vec![];
+    for v in manifest["versions"].as_array().into_iter().flatten() {
+        let id = text(&v["id"])?;
+        let ready = local::installed(root, id);
+        if ready {
+            installed.push(id);
+        }
+        if local.is_none() || ready {
+            versions.push(json!([id, v["type"]]));
+        }
+    }
+    let latest = if local.is_some() {
+        installed
+            .first()
+            .copied()
+            .map(|id| json!(id))
+            .unwrap_or_default()
+    } else {
+        manifest["latest"]["release"].clone()
+    };
+    let result = json!({"ramMax":memory::installed(),"versions":versions,"latest":latest,"installed":installed,"local":local.is_some(),"offline":local.is_some()||OFFLINE.load(Ordering::Acquire),"name":name,"message":message});
+    *STATE.lock().unwrap() = result.clone();
+    Ok(result)
+}
+fn work(root: PathBuf, d: V) -> Result<V> {
+    let _guard = LOCK
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("Another operation is still active."))?;
+    fs::create_dir_all(&root)?;
+    let file_lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("job.lock"))?;
+    file_lock
+        .try_lock()
+        .context("Close the other running copy of Vale before continuing.")?;
+    CANCEL_SIGNIN.store(false, Ordering::Release);
+    let c = Client::builder()
+        .user_agent("Vale/0.1.2 (Windows)")
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(240))
+        .build()?;
+    let result = perform(&c, &root, text(&d["op"])?, &d);
+    if result.as_ref().is_err_and(network) {
+        OFFLINE.store(true, Ordering::Release);
+    }
+    let state = publish(&root, result.as_deref().unwrap_or_default())?;
+    result?;
+    Ok(state)
+}
+#[cfg(windows)]
+#[tauri::command]
+async fn action(app: tauri::AppHandle, payload: V) -> Result<V, String> {
+    let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || work(root, payload))
+        .await
+        .map_err(|_| "Launcher task stopped. Restart Vale.".to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+#[cfg(windows)]
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            action,
+            status,
+            snapshot,
+            cancel_signin
+        ])
+        .run(tauri::generate_context!())
+        .expect("Cannot start Vale");
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+    #[test]
+    fn offline_preference_requires_both_profile_and_library() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("vale-offline-test-{}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        assert!(enter_offline(&root, true).is_err());
+        game::write(&root.join("manifest.json"), b"{}")?;
+        assert!(enter_offline(&root, false).is_err());
+        assert!(!root.join("offline-mode").exists());
+        enter_offline(&root, true)?;
+        assert!(root.join("offline-mode").exists());
+        leave_offline(&root)?;
+        leave_offline(&root)?;
+        assert!(!root.join("offline-mode").exists());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}

@@ -1,0 +1,400 @@
+mod scene;
+mod skin;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use gloo_timers::future::TimeoutFuture;
+use leptos::{prelude::*, task::spawn_local};
+use serde_json::{json, Value as V};
+use wasm_bindgen::prelude::*;
+use web_sys::HtmlElement;
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch,js_namespace=["window","__TAURI__","core"])]
+    async fn invoke(name: &str, args: JsValue) -> Result<JsValue, JsValue>;
+}
+async fn rpc(name: &str, payload: V) -> Result<V, String> {
+    let args = json!({"payload":payload})
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|e| e.to_string())?;
+    let raw = invoke(name, args).await.map_err(|x| {
+        x.as_string()
+            .unwrap_or_else(|| "Open Vale in the desktop app.".into())
+    })?;
+    serde_wasm_bindgen::from_value(raw).map_err(|e| e.to_string())
+}
+use serde::Serialize;
+fn pref(k: &str) -> String {
+    window()
+        .local_storage()
+        .ok()
+        .flatten()
+        .and_then(|s| s.get_item(k).ok().flatten())
+        .unwrap_or_default()
+}
+fn save(k: &str, v: &str) {
+    if let Ok(Some(s)) = window().local_storage() {
+        let _ = s.set_item(k, v);
+    }
+}
+fn matches(query: &str) -> bool {
+    window()
+        .match_media(query)
+        .ok()
+        .flatten()
+        .is_some_and(|q| q.matches())
+}
+fn swap(dark: RwSignal<bool>) {
+    let doc = document();
+    if doc.get_element_by_id("previous").is_some() {
+        return;
+    }
+    if !matches("(prefers-reduced-motion: reduce)") {
+        let r = doc
+            .get_element_by_id("glyph")
+            .unwrap()
+            .get_bounding_client_rect();
+        let (x, y) = (r.x() + r.width() / 2., r.y() + r.height() / 2.);
+        let root = doc.get_element_by_id("app").unwrap();
+        let radius = x
+            .max(root.client_width() as f64 - x)
+            .hypot(y.max(root.client_height() as f64 - y))
+            + 1.;
+        if let Ok(node) = root.clone_node_with_deep(true) {
+            let prev: HtmlElement = node.unchecked_into();
+            prev.set_id("previous");
+            // SVG fragment identifiers are document-wide; the old layer must
+            // keep its own sky, glow and water gradients during the wipe.
+            if let Ok(Some(land)) = prev.query_selector(".land") {
+                let mut markup = land.inner_html();
+                for id in ["sky", "lake", "glow", "fir"] {
+                    markup = markup
+                        .replace(&format!("id=\"{id}\""), &format!("id=\"old-{id}\""))
+                        .replace(&format!("#{id}"), &format!("#old-{id}"));
+                }
+                land.set_inner_html(&markup);
+            }
+            prev.set_attribute("inert", "").unwrap();
+            prev.set_attribute("style", &format!("--cx:{x}px;--cy:{y}px;--r:{radius}px"))
+                .unwrap();
+            doc.body().unwrap().append_child(&prev).unwrap();
+            spawn_local(async move {
+                TimeoutFuture::new(510).await;
+                prev.remove();
+            });
+        }
+    }
+    dark.update(|d| *d = !*d);
+    save(
+        "theme",
+        if dark.get_untracked() {
+            "dark"
+        } else {
+            "light"
+        },
+    );
+}
+#[derive(Clone, Copy)]
+struct Ui {
+    state: RwSignal<V>,
+    page: RwSignal<u8>,
+    selected: RwSignal<String>,
+    busy: RwSignal<bool>,
+    error: RwSignal<String>,
+    progress: RwSignal<V>,
+    client: RwSignal<String>,
+    nickname: RwSignal<String>,
+    ram: RwSignal<u32>,
+    skin: RwSignal<String>,
+    slim: RwSignal<bool>,
+}
+impl Ui {
+    fn local(self) -> bool {
+        self.state.with(|s| s["local"] == true)
+    }
+    fn valid_nick(self) -> bool {
+        self.nickname.with(|name| {
+            let name = name.trim();
+            (3..=16).contains(&name.len())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    }
+    fn val(self, k: &str) -> String {
+        self.state
+            .with(|v| v[k].as_str().unwrap_or_default().into())
+    }
+    fn offline(self) -> bool {
+        self.state.with(|v| v["offline"] == true)
+    }
+    fn max_ram(self) -> u32 {
+        self.state.with(|v| {
+            v["ramMax"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0)
+        })
+    }
+    fn installed(self) -> bool {
+        self.state.with(|v| {
+            v["installed"]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!(self.selected.get())))
+        })
+    }
+    fn run(self, op: &'static str) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        self.error.set(String::new());
+        self.progress.set(json!({"label":"Checking…"}));
+        let data = json!({"op":op,"nickname":self.nickname.get_untracked(),"id":self.selected.get_untracked(),"ram":self.ram.get_untracked(),"client":self.client.get_untracked(),"slim":self.slim.get_untracked(),"skin":if op=="upload"{self.skin.get_untracked()}else{String::new()}});
+        spawn_local(async move {
+            while self.busy.get_untracked() {
+                TimeoutFuture::new(180).await;
+                if !self.busy.get_untracked() {
+                    break;
+                }
+                if let Ok(p) = rpc("status", V::Null).await {
+                    self.progress.set(p);
+                }
+            }
+        });
+        spawn_local(async move {
+            match rpc("action", data).await {
+                Ok(v) => {
+                    self.accept(v);
+                }
+                Err(e) => {
+                    self.error.set(e);
+                    if let Ok(v) = rpc("snapshot", V::Null).await {
+                        self.accept(v);
+                    }
+                }
+            }
+            self.busy.set(false);
+            self.progress.set(V::Null);
+        });
+    }
+    fn accept(self, v: V) {
+        let id = self.selected.get_untracked();
+        let max = v["ramMax"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0);
+        if max > 0 {
+            let ram = self.ram.get_untracked().clamp(1, max);
+            self.ram.set(ram);
+            save("ram", &ram.to_string());
+        }
+        let fallback = if v["offline"] == true && !v["name"].is_null() {
+            v["installed"]
+                .as_array()
+                .filter(|a| !a.contains(&json!(id)))
+                .and_then(|a| a.first())
+                .and_then(V::as_str)
+        } else {
+            None
+        };
+        if let Some(local) = fallback {
+            self.selected.set(local.into());
+        } else if !v["versions"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|i| i[0] == id))
+        {
+            self.selected
+                .set(v["latest"].as_str().unwrap_or_default().into());
+        }
+        if v["local"] == true {
+            self.nickname
+                .set(v["name"].as_str().unwrap_or_default().into());
+        }
+        self.state.set(v);
+    }
+}
+#[component]
+fn Play(u: Ui) -> impl IntoView {
+    let picker = RwSignal::new(false);
+    let editing = RwSignal::new(false);
+    let login = move || {
+        if u.valid_nick() && !u.busy.get() {
+            editing.set(false);
+            u.run("local_login");
+        }
+    };
+    let filter = RwSignal::new(String::new());
+    let choose = move || {
+        picker.set(false);
+        filter.set(String::new());
+    };
+    let label = move || {
+        if u.busy.get() {
+            if u.progress.with(|p| {
+                p["label"]
+                    .as_str()
+                    .is_some_and(|l| l.contains("is running"))
+            }) {
+                "Running"
+            } else {
+                "Working…"
+            }
+        } else if u.local() && !u.installed() {
+            "Nothing to launch"
+        } else if u.val("name").is_empty() {
+            if u.client.get().is_empty() {
+                "Set up Microsoft sign-in"
+            } else {
+                "Sign in with Microsoft"
+            }
+        } else if u.offline() {
+            "Play offline"
+        } else if u.installed() {
+            "Play"
+        } else {
+            "Install & play"
+        }
+    };
+    view! {
+
+    <section class="card launch" class:editing=move ||editing.get()>
+    <Show when=move ||editing.get()>
+    <div class="line"><h1>"Local profile"</h1><button class="cancel" on:click=move |_|editing.set(false)>"Cancel"</button></div>
+    <label for="nickname">"Player name"</label>
+    <input id="nickname" type="text" maxlength="16" placeholder="Your nickname" autofocus autocomplete="off" spellcheck="false" prop:value=move ||u.nickname.get() on:input=move |e|u.nickname.set(event_target_value(&e)) on:keydown=move |e|match e.key().as_str(){"Enter"=>login(),"Escape"=>editing.set(false),_=>()}/>
+    <small class="guide">"3–16 letters (A–Z), numbers or underscores."</small>
+    <div class="hint">"Single-player only. Use versions installed in Vale. Worlds are saved separately for each name."</div>
+    <button class="primary" disabled=move ||!u.valid_nick()||u.busy.get() on:click=move |_|login()>"Continue offline"</button>
+    </Show>
+    <Show when=move ||!editing.get()>
+    <div class="line"><h1>"Minecraft"</h1><span class="edition">"Java Edition"</span></div>
+    <button class="version" disabled=move ||u.busy.get()||u.selected.get().is_empty() on:click=move |_|picker.set(true)>
+    <span>{move ||if u.selected.get().is_empty(){if u.local(){"No installed versions".to_string()}else{"Version library".to_string()}}else{u.selected.get()}}</span>
+    <small>{move ||u.state.with(|s|s["versions"].as_array().and_then(|v|v.iter().find(|r|r[0]==u.selected.get())).and_then(|r|r[1].as_str()).unwrap_or_default().replace('_'," "))}{move ||if u.installed(){" · Installed"}else{""}}</small>
+    <svg width="16" height="16" viewBox="0 0 16 16"><path d="m3 6 5 5 5-5"/></svg></button>
+    <button class="primary" disabled=move ||u.busy.get()||(u.offline()&&u.val("name").is_empty())||(!u.val("name").is_empty()&&(u.max_ram()==0||u.selected.get().is_empty()||u.offline()&&!u.installed())) on:click=move |_|{
+    if u.val("name").is_empty(){if u.client.get().is_empty(){u.page.set(2);}else{u.run("login");}}else{u.run("play");}}>{label}</button>
+    <div class="account">{move ||if u.busy.get(){String::new()}else if u.val("name").is_empty(){if u.offline(){"Use a local profile to play offline".into()}else{"Use Microsoft for online features".into()}}else if u.max_ram()==0{"Cannot read physical RAM. Restart Vale.".into()}else if u.local()&&!u.installed(){format!("{} · No game installed in Vale yet",u.val("name"))}else if u.offline()&&!u.installed(){"Offline · Connect to install this version".into()}else{format!("{}   ·   {} GB RAM",u.val("name"),u.ram.get())}}</div>
+    <Show when=move ||!u.busy.get()>
+    <Show when=move ||u.local()><div class="local-controls"><button on:click=move |_|editing.set(true)>"Switch name"</button><button on:click=move |_|u.run("leave_local")>"Leave profile"</button></div></Show>
+    <Show when=move ||!u.local()><button class="mode" on:click=move |_|{u.error.set(String::new());editing.set(true);}>"Local profile · No Microsoft account"</button></Show>
+    </Show>
+    <Show when=move ||!u.local()&&!u.busy.get()&&(u.offline()||!u.val("name").is_empty())>
+    <button class="mode" on:click=move |_|u.run(if u.offline(){"sync"}else{"offline_login"})>
+    <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M2 7Q10 0 18 7M5 10Q10 5 15 10M8 13Q10 11 12 13M10 16h.1"/><path d=move ||if u.offline(){""}else{"M2 2 18 18"}/></svg>
+    {move ||if u.offline(){"Reconnect"}else{"Use cached Microsoft profile"}}</button></Show>
+    </Show>
+    </section>
+    <Show when=move ||picker.get()>
+    <div class="veil" on:keydown=move |e|if e.key()=="Escape"{choose()}><section class="card picker" role="dialog" aria-label="Versions">
+    <div class="line"><h2>"Game version"</h2><button on:click=move |_|choose()>"Close"</button></div>
+    <input autofocus type="search" aria-label="Filter versions" placeholder="Search releases, snapshots, old alpha…" on:input=move |e|filter.set(event_target_value(&e).to_lowercase())/>
+    <div class="rows">{move ||{let f=filter.get();u.state.with(|s|s["versions"].as_array().into_iter().flatten().filter_map(|r|{
+    let id=r[0].as_str()?.to_string();let mut kind=r[1].as_str()?.replace('_'," ");if s["installed"].as_array().is_some_and(|a|a.contains(&r[0])){kind.push_str(" · Installed");}
+    if !format!("{id} {kind}").to_lowercase().contains(&f){return None;}
+    let key=id.clone();Some(view!{<button class="line" on:click=move |_|{save("version",&key);u.selected.set(key.clone());choose();}>{id}<small>{kind}</small></button>})}).collect_view())}}</div>
+    </section></div></Show>
+    }
+}
+#[component]
+fn Wardrobe(u: Ui) -> impl IntoView {
+    let yaw = RwSignal::new(-26);
+    let name = RwSignal::new(String::new());
+    let load = move |e| {
+        let input = event_target::<web_sys::HtmlInputElement>(&e);
+        let Some(f) = input.files().and_then(|a| a.get(0)) else {
+            return;
+        };
+        spawn_local(async move {
+            u.error.set(String::new());
+            u.skin.set(String::new());
+            name.set(String::new());
+            if f.size() <= 1048576. {
+                if let Ok(b) = wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
+                    let bytes = js_sys::Uint8Array::new(&b).to_vec();
+                    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                        && bytes.get(16..24) == Some(&[0, 0, 0, 64, 0, 0, 0, 64][..])
+                    {
+                        name.set(f.name());
+                        u.skin.set(STANDARD.encode(bytes));
+                        return;
+                    }
+                }
+            }
+            u.error
+                .set("Choose a 64 × 64 PNG smaller than 1 MB.".into());
+        });
+    };
+    view! {<section class="card wardrobe"><div class="preview">
+        <div class="stage"><div class="doll" class:dressed=move ||!u.skin.get().is_empty() style=move ||format!("transform:rotateX(-10deg) rotateY({}deg);--file:url(data:image/png;base64,{})",yaw.get(),u.skin.get()) inner_html=move ||skin::model(u.slim.get())></div></div>
+        <input type="range" min="-180" max="180" value="-26" aria-label="Rotate preview" on:input=move |e|yaw.set(event_target_value(&e).parse().unwrap_or_default())/></div>
+        <div class="tools"><h1>"Wardrobe"</h1><p>"Choose a 64 × 64 PNG to preview your skin."</p><label class="field">"Choose PNG"<input type="file" accept="image/png" on:change=load/></label><small>{move ||name.get()}</small>
+        <div class="segment"><button class:active=move ||!u.slim.get() on:click=move |_|u.slim.set(false)>"Classic"</button><button class:active=move ||u.slim.get() on:click=move |_|u.slim.set(true)>"Slim"</button></div>
+        <div class="hint">{move ||if u.offline(){"Offline · Preview only"}else if u.val("name").is_empty(){"Sign in to upload a skin"}else{"Applies to your Java Edition profile"}}</div>
+        <button class="primary" disabled=move ||u.busy.get()||u.skin.get().is_empty()||u.offline()||u.val("name").is_empty() on:click=move |_|u.run("upload")>"Upload skin"</button>
+    </div></section>}
+}
+#[component]
+fn Settings(u: Ui) -> impl IntoView {
+    view! {<section class="card settings"><h1>"Settings"</h1>
+    <div class="line"><h2>"Game memory"</h2><strong>{move ||if u.max_ram()==0{"—".into()}else{format!("{} GB",u.ram.get())}}</strong></div>
+    <input type="range" min="1" max=move ||u.max_ram().max(1) disabled=move ||u.max_ram()<=1 prop:value=move ||u.ram.get().min(u.max_ram().max(1)) aria-label="RAM in GB" on:input=move |e|{
+        let ram=event_target_value(&e).parse::<u32>().unwrap_or(1).clamp(1,u.max_ram().max(1));
+        save("ram",&ram.to_string());u.ram.set(ram);
+    }/>
+    <small class="ram-info">{move ||match u.max_ram(){0 if u.busy.get()=>"Reading physical memory…".into(),0=>"Unable to read physical RAM. Restart Vale to continue.".into(),max if u.ram.get()==max=>format!("Limit: {max} GB · Leave some memory for Windows to avoid slowdowns."),max=>format!("Limit: {max} GB of physical RAM · Leave some memory for Windows.")}}</small>
+    <hr/><div class="line"><h2>{move ||if u.val("name").is_empty(){"Microsoft · Not signed in".into()}else{u.val("name")}}</h2>
+    <Show when=move ||u.local()><button disabled=move ||u.busy.get() on:click=move |_|u.run("leave_local")>"Leave local profile"</button></Show>
+    <Show when=move ||!u.local()><button disabled=move ||u.busy.get() on:click=move |_|u.run("sync")>{move ||if u.offline(){"Reconnect"}else{"Refresh library"}}</button></Show></div>
+    <Show when=move ||u.local()><small>"Local profile · Single-player only. Online services and downloads are unavailable."</small></Show>
+    <Show when=move ||u.val("name").is_empty()>
+    <label>"Public application ID"<input type="text" placeholder="Microsoft Entra client ID" prop:value=move ||u.client.get() on:input=move |e|{let v=event_target_value(&e).trim().to_string();save("client",&v);u.client.set(v);}/></label>
+    <small>"Requires an approved Minecraft Services app with public client flows enabled. Never enter a secret."</small>
+    <button class="secondary" disabled=move ||u.busy.get()||u.offline()||u.client.get().is_empty() on:click=move |_|u.run("login")>"Sign in with Microsoft"</button></Show>
+    <Show when=move ||!u.local()&&!u.val("name").is_empty()><div class="line"><button disabled=move ||u.busy.get()||u.offline() on:click=move |_|u.run("offline_login")>"Sign in offline"</button><button disabled=move ||u.busy.get() on:click=move |_|u.run("logout")>"Sign out"</button></div></Show>
+    <small>"Vale · Independent launcher. Not affiliated with Mojang or Microsoft."</small></section>}
+}
+#[component]
+fn App() -> impl IntoView {
+    let dark = RwSignal::new(match pref("theme").as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => matches("(prefers-color-scheme: dark)"),
+    });
+    let u = Ui {
+        state: RwSignal::new(V::Null),
+        page: RwSignal::new(0),
+        selected: RwSignal::new(pref("version")),
+        busy: RwSignal::new(false),
+        error: RwSignal::new(String::new()),
+        progress: RwSignal::new(V::Null),
+        client: RwSignal::new(match pref("client") {
+            s if s.is_empty() => option_env!("VALE_CLIENT_ID")
+                .unwrap_or_default()
+                .to_string(),
+            s => s,
+        }),
+        nickname: RwSignal::new(String::new()),
+        ram: RwSignal::new(pref("ram").parse::<u32>().unwrap_or(4).max(1)),
+        skin: RwSignal::new(String::new()),
+        slim: RwSignal::new(false),
+    };
+    let offline = window_event_listener(leptos::ev::offline, move |_| {
+        if !u.busy.get_untracked() {
+            u.run("offline");
+        }
+    });
+    on_cleanup(move || offline.remove());
+    u.run("start");
+    view! {<div id="app" class:dark=move ||dark.get()>
+    <header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><path fill="currentColor" d="M1 24 10 7l10 17zM16 14l5-6 10 16H23z"/></svg>"Vale"</div>
+    <nav class="segment">{["Play","Wardrobe","Settings"].into_iter().enumerate().map(|(i,t)|view!{<button class:active=move ||u.page.get()==i as u8 on:click=move |_|u.page.set(i as u8)>{t}</button>}).collect_view()}</nav>
+    <div class="right"><Show when=move ||u.offline()><span class="badge">{move ||if u.local(){"Local · Offline"}else{"Offline"}}</span></Show><button id="theme" aria-label="Switch theme" on:click=move |_|swap(dark)><span id="glyph" aria-hidden="true"><span class="sun"><i></i></span><span class="moon"><i></i></span></span></button></div></header>
+    <main><div class="land" class:quiet=move ||u.page.get()!=0 aria-hidden="true" inner_html=scene::landscape()></div>{move ||match u.page.get(){1=>view!{<Wardrobe u/>}.into_any(),2=>view!{<Settings u/>}.into_any(),_=>view!{<Play u/>}.into_any()}}</main>
+    <Show when=move ||u.busy.get()><div class="notice" role="status"><strong>{move ||u.progress.with(|v|v["label"].as_str().unwrap_or("Checking…").to_string())}</strong>
+    <Show when=move ||u.progress.with(|v|v["signing"]==true)><button on:click=move |_|spawn_local(async move {if let Err(e)=rpc("cancel_signin",V::Null).await{u.error.set(e);}})>"Cancel"</button></Show>
+    <Show when=move ||u.progress.with(|v|v["total"].as_u64().unwrap_or_default()>0)><progress max=move ||u.progress.get()["total"].to_string() value=move ||u.progress.get()["done"].to_string()></progress></Show></div></Show>
+    <Show when=move ||!u.error.get().is_empty()><div class="notice error" role="alert">{move ||u.error.get()}<button on:click=move |_|u.error.set(String::new())>"Dismiss"</button></div></Show>
+    <Show when=move ||!u.busy.get()&&u.error.get().is_empty()&&!u.val("message").is_empty()><div class="notice">{move ||u.val("message")}<button on:click=move |_|u.state.update(|s|s["message"]=json!(""))>"OK"</button></div></Show>
+    </div>}
+}
+fn main() {
+    leptos::mount::mount_to_body(App);
+}

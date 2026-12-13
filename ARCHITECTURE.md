@@ -1,0 +1,17 @@
+# Architecture decision · before implementation
+
+Windows x64. Trunk builds Leptos CSR to WASM. Only generated glue and Tauri IPC, no authored JavaScript. Rust signals own route, theme, version search, RAM, selected local skin, operation and error. CSS 3D projects UV-mapped cuboids. WebView2 View Transitions snapshots isolate theme motion. Preferences in local storage; no auth material there.
+
+Tauri 2 native Rust commands own external work. Serialize operations; poll a small shared status during jobs. Microsoft consumer OAuth public client device flow → Xbox Live → XSTS → Minecraft services → entitlement + profile. Only after both checks save refresh credential and verified identity with Windows Credential Manager. No account editing or unauthenticated fallback. Retry offline only for connectivity failures or explicit offline after verification. Never expose bearer credentials to renderer. PNG validation before official multipart upload. Public app registration ID supplied by distributor or in settings; no borrowed ID.
+
+Store under LocalAppData for this app. Manifest v2 over HTTPS, cached index; select exact entry, verify version JSON and artifacts, evaluate Windows rules, isolate instances per version, share verified object cache, support legacy asset layouts, extract native DLLs, and resolve JVM/game arguments without shell. Runtime by metadata, launcher-private verified download, no PATH search. Commit ready marker after installation. Offline reads verified local files only. Keep process state through exit. No redistribution of Minecraft or Java. Test matrix: oldest available / mid-era / latest stable, online then offline, skin and account, both themes and reduced motion. Record limitations honestly.
+
+## 0.1.1 changes
+Manual offline login uses a verified saved profile only. A local preference file never grants access: startup checks Credential Manager, and play reads the account again. Reconnect clears that preference only after a successful manifest request. Transient network loss does not persist the preference. Offline selection prefers an installed version. No guest identity or replacement account is created.
+
+The Windows backend reads installed KiB using GetPhysicallyInstalledSystemMemory, falling back to GlobalMemoryStatusEx.ullTotalPhys. The UI clamps saved values to whole GiB. Native code independently checks before launch preparation and before constructing -Xmx. An unknown limit fails closed. See src-tauri/src/memory.rs.
+
+## 0.1.2 — explicit local player
+This change supersedes the original restriction that all profiles require an account. Local profile selection and login are distinct from the cached Microsoft mode. The presence of a valid local nickname routes the native command before the account path, and the only actions permitted there are local switching, offline startup, leaving and playing a cached version. Local player metadata includes no Microsoft credential. Worlds live under local-worlds/<stable name UUID>/<version>. No online installation, repairs, profile uploads or sync in this mode. No game or runtime binaries are redistributed.
+
+Local Java runs in the AppContainer backend of sandboxrs-windows, requesting no network capabilities and no automatic fallback. A failed setup aborts. Separate app data and temporary paths; read-only runtime, version, libraries and assets, read-write local instance. Compatibility with graphics drivers, old releases and integrated servers needs Windows QA. This isolation only applies to the local profile.

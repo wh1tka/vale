@@ -1,0 +1,6 @@
+{
+ "$schema":"https://schema.tauri.app/config/2","productName":"Vale","version":"0.1.2","identifier":"app.vale.javalauncher",
+ "build":{"frontendDist":"../dist","beforeBuildCommand":"trunk build --release","devUrl":"http://localhost:8080","beforeDevCommand":"trunk serve"},
+ "app":{"withGlobalTauri":true,"windows":[{"title":"Vale","width":1060,"height":720,"minWidth":900,"minHeight":640}],"security":{"csp":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"}},
+ "bundle":{"active":true,"targets":["nsis"],"icon":["icons/icon.ico","icons/icon.png"]}
+}
