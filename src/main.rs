@@ -283,7 +283,7 @@ fn Play(u: Ui) -> impl IntoView {
     <label for="nickname">"Player name"</label>
     <input id="nickname" type="text" maxlength="16" placeholder="Your nickname" autofocus autocomplete="off" spellcheck="false" prop:value=move ||u.nickname.get() on:input=move |e|u.nickname.set(event_target_value(&e)) on:keydown=move |e|match e.key().as_str(){"Enter"=>login(),"Escape"=>u.editing.set(false),_=>()}/>
     <small class="guide">"3–16 letters (A–Z), numbers or underscores."</small>
-    <div class="hint">"Single-player only. Versions download on first play while connected. Worlds are saved separately for each name."</div>
+    <div class="hint">"Offline identity — no account required. Versions download on first play while connected. Worlds are saved separately for each name."</div>
     <button class="primary" disabled=move ||!u.valid_nick()||u.busy.get() on:click=move |_|login()>"Continue offline"</button>
     </Show>
     <Show when=move ||!u.editing.get()>
@@ -366,7 +366,7 @@ fn Settings(u: Ui) -> impl IntoView {
     <hr/><div class="line"><h2>{move ||if u.val("name").is_empty(){"How to play".to_string()}else{u.val("name")}}</h2>
     <Show when=move ||u.local()><button disabled=move ||u.busy.get() on:click=move |_|u.run("leave_local")>"Leave profile"</button></Show>
     <Show when=move ||!u.local()&&!u.val("name").is_empty()><button disabled=move ||u.busy.get() on:click=move |_|u.run("sync")>{move ||if u.offline(){"Reconnect"}else{"Refresh library"}}</button></Show></div>
-    <Show when=move ||u.local()><small>"Local profile · Single-player only. Versions download while connected; online services stay off."</small></Show>
+    <Show when=move ||u.local()><small>"Local profile · Offline identity; licensed servers require a Microsoft account. Versions download while connected."</small></Show>
     <Show when=move ||!u.local()&&!u.val("name").is_empty()>
     <small>{move ||if u.provider()=="ely"{"Ely.by account · Session tokens are kept in Windows Credential Manager."}else{"Microsoft account · Refresh credentials are kept in Windows Credential Manager."}}</small>
     <div class="line">
@@ -375,7 +375,7 @@ fn Settings(u: Ui) -> impl IntoView {
     <Show when=move ||!u.local()>
     <button class="signin" disabled=move ||u.busy.get() on:click=move |_|{u.page.set(0);u.editing.set(true);}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="8" r="3.5"/><path d="M3.5 19.5c.7-3.5 3.2-5.4 6-5.4s5.3 1.9 6 5.4"/><path d="M18.5 6.5v6M15.5 9.5h6"/></svg>
-    <span><b>"Create offline account"</b><small>"Single-player under your own nickname · no account required"</small></span></button></Show>
+    <span><b>"Create offline account"</b><small>"Play under your own nickname · no account required"</small></span></button></Show>
     <Show when=move ||!u.has_account()>
     <button class="signin" disabled=move ||u.busy.get() on:click=move |_|u.ely_form.update(|f|*f=!*f)>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 6.5H8.75M17 12H9.75M17 17.5H8.75M8.75 6.5v11"/></svg>

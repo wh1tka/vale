@@ -106,59 +106,6 @@ pub fn dispatch(c: &Client, root: &Path, op: &str, d: &V) -> Result<Option<Strin
         .map(|p| perform(c, root, op, d, p))
         .transpose()
 }
-#[cfg(windows)]
-pub fn run(
-    java: &Path,
-    dir: &Path,
-    instance: &Path,
-    lib: &Path,
-    assets: &Path,
-    args: &[String],
-) -> Result<()> {
-    use sandboxrs_windows::{BackendPreference, Sandbox, Stdio};
-    let runtime = java
-        .parent()
-        .and_then(Path::parent)
-        .context("Missing local Java folder.")?;
-    let tmp = instance.join("tmp");
-    fs::create_dir_all(&tmp)?;
-    note("Starting isolated single-player mode…");
-    // Require the AppContainer backend (zero network capabilities). No unrestricted fallback.
-    let sandbox = Sandbox::builder(instance)
-        .preferred_backend(BackendPreference::AppContainer)
-        .read_only(runtime)
-        .read_only(dir)
-        .read_only(lib)
-        .read_only(assets)
-        .build()
-        .context(
-            "Windows could not isolate the game. Local launch stopped; no networked fallback.",
-        )?;
-    let mut child = sandbox
-        .command(java)
-        .current_dir(instance)
-        .args(args)
-        .env("APPDATA", instance)
-        .env("LOCALAPPDATA", instance)
-        .env("TEMP", &tmp)
-        .env("TMP", &tmp)
-        .env_remove("JAVA_TOOL_OPTIONS")
-        .env_remove("_JAVA_OPTIONS")
-        .env_remove("JDK_JAVA_OPTIONS")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Unable to start Java in Windows AppContainer.")?;
-    note("Minecraft is running · Local only");
-    let status = child.wait()?;
-    ensure!(
-        status.success(),
-        "Local game exited with {status}. See {} for logs.",
-        instance.display()
-    );
-    Ok(())
-}
 #[cfg(test)]
 mod tests {
     use super::*;

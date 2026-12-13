@@ -8,13 +8,13 @@ Extract the portable ZIP including WebView2Loader.dll and open Vale.exe. Choose 
 
 A profile can be created on first use without credentials, an app ID or a network connection. While connected, a local profile downloads and verifies any listed version, its assets and its Java runtime directly from Mojang; nothing is imported from `.minecraft` and no account is used for it. Offline, only versions already installed in Vale launch. This ZIP contains no game files. Use only with games you are entitled to use.
 
-Local mode deliberately disables account actions, including changing the remote skin, and its session is not a Microsoft-licensed one: the game runs with an offline identity (legacy user type and, where the client supports them, multiplayer and chat flags), so servers that require a Microsoft account reject it by construction. Java is launched only via a Windows AppContainer with no network capabilities. Unsupported isolation stops launch instead of running with unrestricted network access. Some game versions may still display multiplayer buttons. Windows game compatibility and network isolation have not yet been tested on real hardware. The existing cached Microsoft mode is different and does not use this container.
+Local mode deliberately disables account actions, including changing the remote skin, and its session is not a Microsoft-licensed one: the game runs with an offline identity (legacy user type), so servers that require a Microsoft account reject it — that check lives on Microsoft's servers, not in the launcher. The client launches normally with all of its features; Vale does not sandbox the game process or restrict its network. Windows game compatibility has not been tested on real hardware.
 
 ## Three ways to play
 
 Settings lists the available sign-in options, each with its own icon, and hides the ones that no longer apply:
 
-- **Create offline account** — shown until a local profile exists. Opens the nickname form on Play. Single-player only; versions download while connected.
+- **Create offline account** — shown until a local profile exists. Opens the nickname form on Play. Offline identity under your own nickname; versions download while connected.
 - **Login via Ely.by** — hidden once any account (Ely.by or Microsoft) is saved. Enter your Ely.by login and password, plus an optional two-factor code; the credentials go straight to `authserver.ely.by` over HTTPS and are never stored — only the access and client tokens reach Windows Credential Manager. The first online Ely.by launch downloads a pinned `authlib-injector` jar (SHA-256 verified against the upstream GitHub release) so the game talks to Ely.by for sessions and skins. An Ely.by session has no Microsoft entitlements: skin upload stays Microsoft-only, and Microsoft-licensed services are unavailable.
 - **Login Via Microsoft** — hidden once any account is saved. Requires your own Entra application (client) ID as described below; entitlements, cached offline sign-in and skin upload work as before.
 

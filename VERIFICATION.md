@@ -10,7 +10,7 @@
 - Cross-built Windows x64 portable release from Linux. Matched embedded files against Trunk production output; cargo check passed on wasm32. GNU cross-link needed mixed-case aliases for the MinGW system import libraries Userenv, Advapi32, Kernel32; no non-system libraries added to the ZIP for this workaround.
 - 12 native tests passed, 1 network test deliberately skipped. New tests exercise nickname validation, stable local identity, saving, loading, leaving without a Microsoft account, offline-only action filtering, incomplete installation detection and rejection of uninstalled versions.
 - Chromium renderer QA using separate simulated IPC profile data: invalid nick disabled Continue; valid nick and Enter selected the local player. Reload retained selection, upload and reconnect were unavailable, switching names worked, empty library disabled play, leaving returned to sign-in. Screenshots are of this renderer test, not a game launch.
-- Windows not available. NOT verified: authentic WebView2 IPC, AppContainer launch, network isolation, Java/graphics compatibility, actual game session and save/load. Check on Windows with an installed game before relying on the isolation. Previous reports below cover older revisions.
+- Windows not available. NOT verified: authentic WebView2 IPC, Java/graphics compatibility, actual game session and save/load. Check on Windows with an installed game before relying on it. Previous reports below cover older revisions.
 
 ---
 # Vale 0.1.1 · Windows x64 preview

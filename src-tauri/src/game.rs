@@ -421,18 +421,6 @@ pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64
     } else {
         jvm.extend(args(&v["arguments"]["game"])?)
     }
-    if local {
-        let major = v["javaVersion"]["majorVersion"].as_u64().unwrap_or(8);
-        // Newer vanilla clients implement these UI flags. Older clients are
-        // still isolated by the required Windows AppContainer, including LAN.
-        if major >= 16
-            || v["arguments"]["game"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|i| i == "--uuid"))
-        {
-            jvm.extend(["--disableMultiplayer".into(), "--disableChat".into()]);
-        }
-    }
     if ely {
         let jar = if fetch_ok {
             Some(f.injector(root)?)
@@ -467,12 +455,6 @@ pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64
     // Every required file is present and verified: mark the version
     // complete so offline launches and the installed badge accept it.
     write(&dir.join("ready"), b"verified")?;
-    if local {
-        #[cfg(windows)]
-        return local::run(&java, &dir, &game, &lib, &assets, &jvm);
-        #[cfg(not(windows))]
-        bail!("Local play needs Windows AppContainer.");
-    }
     note(&format!("Starting {id}…"));
     let mut cmd = Command::new(java);
     cmd.current_dir(&game)
@@ -489,7 +471,7 @@ pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64
         .context("Could not start the local Java runtime.")?;
     note(&format!(
         "Minecraft {id} is running{}",
-        if auth_offline && !local { " · Offline" } else { "" }
+        if auth_offline { " · Offline" } else { "" }
     ));
     let result = child.wait()?;
     ensure!(
