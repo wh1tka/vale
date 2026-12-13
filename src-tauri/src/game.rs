@@ -410,6 +410,13 @@ pub fn launch(c: &Client, root: &Path, row: &V, identity: Identity<'_>, ram: u64
         f.get(&config, &log["file"])?;
         jvm.push(text(&log["argument"])?.replace("${path}", &path(&config)));
     }
+    // Old builds (Java 8 and older) rely on comparators that TimSort in
+    // Java 7+ rejects mid-game ("Comparison method violates its general
+    // contract!"); the legacy merge sort is the standard fix — Betacraft
+    // and the community launchers pass it for the same reason.
+    if v["javaVersion"]["majorVersion"].as_u64().unwrap_or(8) <= 8 {
+        jvm.push("-Djava.util.Arrays.useLegacyMergeSort=true".into());
+    }
     let ram = memory::checked(ram, memory::installed())?;
     jvm.extend([
         format!("-Xmx{ram}G"),
