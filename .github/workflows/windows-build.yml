@@ -14,7 +14,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Rust with wasm32 target
         uses: dtolnay/rust-toolchain@stable
@@ -127,7 +127,7 @@ jobs:
           "Download **$zip** from the Artifacts section of this run." | Add-Content $env:GITHUB_STEP_SUMMARY
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: vale-windows-x64
           path: Vale-*-windows-x64.zip
