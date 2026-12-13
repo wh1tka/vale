@@ -166,6 +166,7 @@ pub fn online(c: &Client, client: &str, previous: Option<&Account>) -> Result<Se
             .or_else(|| previous.map(|a| a.refresh.as_str()))
             .context("No refresh permission. Sign in again.")?
             .to_owned(),
+        provider: "msa".into(),
     };
     ensure!(
         previous.is_none_or(|a| a.id == player.id),
