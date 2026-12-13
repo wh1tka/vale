@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{thread, time::Instant};
 const MS: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
 const MC: &str = "https://api.minecraftservices.com";
+const ELY: &str = "https://authserver.ely.by";
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Account {
     pub id: String,
@@ -12,6 +13,18 @@ pub struct Account {
     pub client: String,
     pub xuid: String,
     refresh: String,
+    // Empty on entries written by earlier builds: those are Microsoft.
+    #[serde(default)]
+    provider: String,
+}
+impl Account {
+    pub fn provider(&self) -> &str {
+        if self.provider.is_empty() {
+            "msa"
+        } else {
+            &self.provider
+        }
+    }
 }
 pub struct Session {
     pub player: Account,
@@ -166,6 +179,121 @@ pub fn online(c: &Client, client: &str, previous: Option<&Account>) -> Result<Se
         token: token.into(),
     })
 }
+fn ely_request(builder: RequestBuilder, step: &str) -> Result<V> {
+    let res = builder
+        .send()
+        .with_context(|| format!("Cannot reach {step}. Check your connection."))?;
+    let status = res.status();
+    let data: V = res.json().unwrap_or(V::Null);
+    if !status.is_success() {
+        let message = data["errorMessage"]
+            .as_str()
+            .or_else(|| data["error_description"].as_str());
+        if status.as_u16() == 401
+            && message.is_some_and(|m| m.to_ascii_lowercase().contains("two factor"))
+        {
+            bail!(
+                "This Ely.by account uses two-factor auth. Enter the code from your authenticator."
+            );
+        }
+        bail!(
+            "{step} failed. {}",
+            message.unwrap_or("Check your Ely.by login and password.")
+        );
+    }
+    Ok(data)
+}
+// Ely.by's launcher protocol needs a clientToken that stays identical across
+// authenticate and refresh. It is a local identifier, not a secret.
+fn client_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    format!("vale{nanos:x}{pid:x}")
+}
+/// Sign in with a password straight at authserver.ely.by. The password is
+/// sent once over HTTPS and never stored; only tokens reach Credential
+/// Manager. An optional TOTP code is appended as password:code per the
+/// documented two-factor convention.
+pub fn ely_login(c: &Client, login: &str, password: &str, otp: &str) -> Result<Session> {
+    let login = login.trim();
+    ensure!(!login.is_empty(), "Enter your Ely.by login.");
+    ensure!(!password.is_empty(), "Enter your Ely.by password.");
+    let mut secret = password.to_string();
+    if !otp.is_empty() {
+        secret.push(':');
+        secret.push_str(otp.trim());
+    }
+    let issued = client_token();
+    note("Signing in with Ely.by…");
+    let data = ely_request(
+        c.post(format!("{ELY}/auth/authenticate")).json(&json!({
+            "username": login,
+            "password": secret,
+            "clientToken": issued,
+            "requestUser": true,
+        })),
+        "Ely.by sign-in",
+    )?;
+    let token = text(&data["accessToken"])?.to_owned();
+    let client = text(&data["clientToken"])?.to_owned();
+    let profile = &data["selectedProfile"];
+    let player = Account {
+        id: text(&profile["id"])?.to_owned(),
+        name: text(&profile["name"])?.to_owned(),
+        client,
+        xuid: "0".into(),
+        refresh: token.clone(),
+        provider: "ely".into(),
+    };
+    vault()?
+        .set_password(&serde_json::to_string(&player)?)
+        .context("Cannot save this profile in Windows Credential Manager.")?;
+    Ok(Session { player, token })
+}
+/// Rotate the stored Ely.by accessToken before launch. Connectivity failures
+/// reach the caller so play can degrade to an offline session; an expired
+/// token asks for a fresh sign-in instead.
+fn ely_resume(c: &Client, a: &Account) -> Result<Session> {
+    note("Checking Ely.by session…");
+    let data = match ely_request(
+        c.post(format!("{ELY}/auth/refresh")).json(&json!({
+            "accessToken": a.refresh,
+            "clientToken": a.client,
+            "requestUser": true,
+        })),
+        "Ely.by refresh",
+    ) {
+        Ok(data) => data,
+        Err(e) if network(&e) => return Err(e),
+        Err(_) => bail!(
+            "Ely.by session expired. Choose Sign out, then sign in with Ely.by again."
+        ),
+    };
+    let token = text(&data["accessToken"])?.to_owned();
+    let mut player = a.clone();
+    if let Some(name) = data["selectedProfile"]["name"].as_str() {
+        player.name = name.to_owned();
+    }
+    if let Some(id) = data["selectedProfile"]["id"].as_str() {
+        player.id = id.to_owned();
+    }
+    player.refresh = token.clone();
+    vault()?
+        .set_password(&serde_json::to_string(&player)?)
+        .context("Cannot save this profile in Windows Credential Manager.")?;
+    Ok(Session { player, token })
+}
+/// Refresh whichever provider saved this account.
+pub fn resume(c: &Client, a: &Account) -> Result<Session> {
+    if a.provider() == "ely" {
+        ely_resume(c, a)
+    } else {
+        online(c, &a.client, Some(a))
+    }
+}
 pub fn upload(c: &Client, s: &Session, data: &V) -> Result<()> {
     let bytes = STANDARD.decode(text(&data["skin"])?)?;
     ensure!(bytes.len() <= 1048576, "Skin must be smaller than 1 MB.");
@@ -196,4 +324,21 @@ pub fn upload(c: &Client, s: &Session, data: &V) -> Result<()> {
         "Skin upload",
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_entries_keep_their_provider() {
+        // Written by builds before provider existed: still Microsoft.
+        let legacy =
+            r#"{"id":"0","name":"Steve","client":"cid","xuid":"0","refresh":"rt"}"#;
+        let a: Account = serde_json::from_str(legacy).unwrap();
+        assert_eq!(a.provider(), "msa");
+        let ely =
+            r#"{"id":"1","name":"Steve","client":"ct","xuid":"0","refresh":"at","provider":"ely"}"#;
+        let b: Account = serde_json::from_str(ely).unwrap();
+        assert_eq!(b.provider(), "ely");
+    }
 }

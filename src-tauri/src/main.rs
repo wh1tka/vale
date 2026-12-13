@@ -122,7 +122,10 @@ fn perform(c: &Client, root: &Path, op: &str, d: &V) -> Result<String> {
                 bail!("Still offline. Check your connection, then try again.");
             }
         }
-        "offline_login" => enter_offline(root, auth::saved()?.is_some())?,
+        "offline_login" => enter_offline(
+            root,
+            auth::saved()?.is_some_and(|a| a.provider() == "msa"),
+        )?,
         "offline" => OFFLINE.store(true, Ordering::Release),
         "logout" => {
             auth::clear()?;
@@ -140,16 +143,34 @@ fn perform(c: &Client, root: &Path, op: &str, d: &V) -> Result<String> {
             leave_offline(root)?;
             return Ok("Signed in. Choose Play to launch.".into());
         }
+        "login_ely" => {
+            auth::ely_login(
+                c,
+                text(&d["username"])?,
+                d["password"].as_str().unwrap_or_default(),
+                d["otp"].as_str().unwrap_or_default(),
+            )?;
+            // Bring the version library up to date when Mojang is reachable;
+            // a cached copy stays usable when it is not.
+            let _ = index(c, root);
+            return Ok("Signed in with Ely.by. Choose Play to launch.".into());
+        }
         "play" | "upload" => {
             let requested = d["ram"].as_u64().unwrap_or(0);
             if op == "play" {
                 memory::checked(requested, memory::installed())?;
             }
             let a = auth::saved()?.context("Sign in with a licensed Microsoft account first.")?;
+            if op == "upload" {
+                ensure!(
+                    a.provider() == "msa",
+                    "Skin upload is available for Microsoft accounts."
+                );
+            }
             let session = if offline {
                 None
             } else {
-                match auth::online(c, &a.client, Some(&a)) {
+                match auth::resume(c, &a) {
                     Ok(s) => Some(s),
                     Err(e) if network(&e) => {
                         OFFLINE.store(true, Ordering::Release);
@@ -168,7 +189,7 @@ fn perform(c: &Client, root: &Path, op: &str, d: &V) -> Result<String> {
                 )?;
                 return Ok("Skin uploaded.".into());
             }
-            let offline = session.is_none();
+            let offline_auth = session.is_none();
             let s = session.unwrap_or(auth::Session {
                 player: a,
                 token: "0".into(),
@@ -180,13 +201,12 @@ fn perform(c: &Client, root: &Path, op: &str, d: &V) -> Result<String> {
                 .iter()
                 .find(|x| x["id"] == d["id"])
                 .context("Choose a listed version.")?;
-            game::launch(
-                c,
-                root,
-                row,
-                game::Identity::Microsoft(&s, offline),
-                requested,
-            )?;
+            let identity = if s.player.provider() == "ely" {
+                game::Identity::Ely(&s)
+            } else {
+                game::Identity::Microsoft(&s, offline_auth)
+            };
+            game::launch(c, root, row, identity, requested)?;
         }
         _ => bail!("Unknown action."),
     }
@@ -194,9 +214,10 @@ fn perform(c: &Client, root: &Path, op: &str, d: &V) -> Result<String> {
 }
 fn publish(root: &Path, message: &str) -> Result<V> {
     let local = local::Player::load(root)?;
+    let account = auth::saved()?;
     let name = match &local {
         Some(p) => Some(p.name.clone()),
-        None => auth::saved()?.map(|p| p.name),
+        None => account.as_ref().map(|p| p.name.clone()),
     };
     let manifest: V = fs::read(root.join("manifest.json"))
         .ok()
@@ -206,24 +227,34 @@ fn publish(root: &Path, message: &str) -> Result<V> {
     let mut installed = vec![];
     for v in manifest["versions"].as_array().into_iter().flatten() {
         let id = text(&v["id"])?;
-        let ready = local::installed(root, id);
-        if ready {
+        if local::installed(root, id) {
             installed.push(id);
         }
-        if local.is_none() || ready {
-            versions.push(json!([id, v["type"]]));
-        }
+        // A local profile may install while connected, so the picker lists
+        // the whole library; the badge marks what is already on disk.
+        versions.push(json!([id, v["type"]]));
     }
     let latest = if local.is_some() {
         installed
             .first()
             .copied()
             .map(|id| json!(id))
-            .unwrap_or_default()
+            .unwrap_or_else(|| manifest["latest"]["release"].clone())
     } else {
         manifest["latest"]["release"].clone()
     };
-    let result = json!({"ramMax":memory::installed(),"versions":versions,"latest":latest,"installed":installed,"local":local.is_some(),"offline":local.is_some()||OFFLINE.load(Ordering::Acquire),"name":name,"message":message});
+    let result = json!({
+        "ramMax":memory::installed(),
+        "versions":versions,
+        "latest":latest,
+        "installed":installed,
+        "local":local.is_some(),
+        "hasAccount":account.is_some(),
+        "provider":account.as_ref().map(|a| a.provider()).unwrap_or_default(),
+        "offline":OFFLINE.load(Ordering::Acquire),
+        "name":name,
+        "message":message
+    });
     *STATE.lock().unwrap() = result.clone();
     Ok(result)
 }
