@@ -5,6 +5,7 @@ mod game;
 mod local;
 mod memory;
 use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::blocking::Client;
 use serde_json::{json, Value as V};
 use std::{
@@ -402,6 +403,109 @@ fn open_instance(app: tauri::AppHandle, id: String, target: String) -> Result<()
     }
     open::that(&path).map_err(|e| format!("Cannot open the folder: {e}"))
 }
+/// Wallpaper images live next to the other app data as `wallpaper.<ext>`;
+/// the renderer only ever receives a data URL, so no file: or asset: URLs
+/// and no extra CSP surface. Kept fully local: nothing is uploaded.
+const WALLPAPER_LIMIT: u64 = 12_000_000;
+fn mime_for(ext: &str) -> Option<&'static str> {
+    match ext {
+        "png" => Some("image/png"),
+        "jpg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+fn wallpaper_file(root: &Path) -> Option<(PathBuf, &'static str)> {
+    let rd = fs::read_dir(root).ok()?;
+    for e in rd.filter_map(|e| e.ok()) {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        if let Some(ext) = name.strip_prefix("wallpaper.") {
+            if e.path().is_file() {
+                if let Some(mime) = mime_for(ext) {
+                    return Some((e.path(), mime));
+                }
+            }
+        }
+    }
+    None
+}
+fn wallpaper_data(path: &Path, mime: &str) -> Result<String> {
+    let bytes = fs::read(path)?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+#[cfg(windows)]
+#[tauri::command]
+fn wallpaper(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?;
+    match wallpaper_file(&root) {
+        Some((path, mime)) => wallpaper_data(&path, mime)
+            .map(Some)
+            .map_err(|e| format!("{e:#}")),
+        None => Ok(None),
+    }
+}
+#[cfg(windows)]
+#[tauri::command]
+fn set_wallpaper(app: tauri::AppHandle, data: String, ext: String) -> Result<String, String> {
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?;
+    let ext = match ext.to_lowercase().as_str() {
+        "jpeg" => "jpg".to_string(),
+        other => other.to_string(),
+    };
+    let mime = mime_for(&ext).ok_or("Choose a PNG, JPEG, WebP or GIF image.")?;
+    let bytes = STANDARD
+        .decode(data.trim())
+        .map_err(|_| "That image could not be decoded.".to_string())?;
+    if bytes.len() as u64 > WALLPAPER_LIMIT {
+        return Err("That image is too large. Use one under 12 MB.".into());
+    }
+    let valid = match ext.as_str() {
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "gif" => bytes.starts_with(b"GIF8"),
+        "webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    };
+    if !valid {
+        return Err("That file is not a valid image of the declared format.".into());
+    }
+    // One wallpaper at a time: clear any previous image first.
+    if let Ok(rd) = fs::read_dir(&root) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if name.starts_with("wallpaper.") && e.path().is_file() {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    fs::write(root.join(format!("wallpaper.{ext}")), &bytes).map_err(|e| e.to_string())?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+}
+#[cfg(windows)]
+#[tauri::command]
+fn remove_wallpaper(app: tauri::AppHandle) -> Result<(), String> {
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?;
+    if let Ok(rd) = fs::read_dir(&root) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if name.starts_with("wallpaper.") && e.path().is_file() {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(())
+}
 #[cfg(windows)]
 fn main() {
     tauri::Builder::default()
@@ -411,7 +515,10 @@ fn main() {
             snapshot,
             cancel_signin,
             instance,
-            open_instance
+            open_instance,
+            wallpaper,
+            set_wallpaper,
+            remove_wallpaper
         ])
         .run(tauri::generate_context!())
         .expect("Cannot start Vale");

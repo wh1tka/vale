@@ -26,3 +26,7 @@ Ely.by sign-in uses the documented Yggdrasil-compatible launcher API: `POST /aut
 ## Instance management
 
 Each version's game folder is addressed by the same rule the launch path uses: a local profile keeps it under `local-worlds/<stable name UUID>/<version>`, an account profile under `instances/<version>`. Two native commands serve the Play page: `instance(id)` reports path, size on disk, existence and world count (from `saves` or `.minecraft/saves`), and `open_instance(id, target)` opens the root or the worlds folder. Two operations go through the normal serialized job path: `instance_repair` deletes only the shared `versions/<id>` files so the next play re-downloads them while worlds and settings survive, and `instance_reset` deletes the whole instance directory. Reset requires a second confirming click in the UI; both operations report their result through the published state like any other job.
+
+## Appearance and wallpaper
+
+Theme, background mode and accent stay in WebView local storage. A custom background is picked through the standard file input, validated natively (format whitelist, magic bytes, 12 MB cap), stored as a single `wallpaper.<ext>` under LocalAppData and handed to the renderer only as a data URL — no asset protocol, no file: URLs, no CSP change, nothing uploaded. The accent applies as an inline `--accent` override resolved per theme pair, so one preference serves both palettes. The vector landscape remains the default and hides while a wallpaper is active; both backgrounds blur behind non-Play pages the same way.

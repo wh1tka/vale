@@ -101,6 +101,10 @@ struct Ui {
     error: RwSignal<String>,
     progress: RwSignal<V>,
     inst: RwSignal<V>,
+    dark: RwSignal<bool>,
+    wall: RwSignal<String>,
+    bg: RwSignal<String>,
+    accent: RwSignal<String>,
     client: RwSignal<String>,
     nickname: RwSignal<String>,
     ram: RwSignal<u32>,
@@ -396,15 +400,98 @@ fn Wardrobe(u: Ui) -> impl IntoView {
     </div></section>}
 }
 #[component]
+/// Accent presets as (light, dark) pairs; "forest" falls back to the tokens.
+fn accent_style(key: &str, dark: bool) -> String {
+    let hex = match (key, dark) {
+        ("ocean", false) => "#2b5fa5",
+        ("ocean", true) => "#7fb0e8",
+        ("violet", false) => "#6b4fa5",
+        ("violet", true) => "#b79ae8",
+        ("rose", false) => "#a54f6b",
+        ("rose", true) => "#e89ab0",
+        ("amber", false) => "#8a651f",
+        ("amber", true) => "#e8c76a",
+        ("slate", false) => "#3d5a66",
+        ("slate", true) => "#9fc4d1",
+        _ => return String::new(),
+    };
+    format!("--accent:{hex}")
+}
+fn swatch_light(key: &str) -> &'static str {
+    match key {
+        "ocean" => "#2b5fa5",
+        "violet" => "#6b4fa5",
+        "rose" => "#a54f6b",
+        "amber" => "#8a651f",
+        "slate" => "#3d5a66",
+        _ => "#296b50",
+    }
+}
 fn Settings(u: Ui) -> impl IntoView {
     view! {<section class="card settings"><h1>"Settings"</h1>
-    <div class="line"><h2>"Game memory"</h2><strong>{move ||if u.max_ram()==0{"—".into()}else{format!("{} GB",u.ram.get())}}</strong></div>
+    <div class="s-group">
+    <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="8.7" cy="10.2" r="1.1"/><circle cx="12" cy="7.6" r="1.1"/><circle cx="15.3" cy="10.2" r="1.1"/></svg>"Appearance"</h2>
+    <div class="line"><span class="lbl">"Theme"</span>
+    <div class="seg2">
+    <button class:active=move ||!u.dark.get() on:click=move |_|if u.dark.get(){swap(u.dark)}>"Light"</button>
+    <button class:active=move ||u.dark.get() on:click=move |_|if !u.dark.get(){swap(u.dark)}>"Dark"</button>
+    </div></div>
+    <div class="line"><span class="lbl">"Background"</span>
+    <div class="seg2">
+    <button class:active=move ||u.bg.get()=="scene" on:click=move |_|{save("bg","scene");u.bg.set("scene".into());}>"Landscape"</button>
+    <button class:active=move ||u.bg.get()=="wallpaper" on:click=move |_|{save("bg","wallpaper");u.bg.set("wallpaper".into());}>"Wallpaper"</button>
+    </div></div>
+    <div class="line"><span class="lbl">"Custom image"</span>
+    <span class="row-btns">
+    <label class="field">"Choose image"<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" on:change=move |e|{
+        let input=event_target::<web_sys::HtmlInputElement>(&e);
+        let Some(f)=input.files().and_then(|a|a.get(0))else{return;};
+        let ext=match f.name().rsplit('.').next().unwrap_or("").to_lowercase().as_str(){"jpeg"=>"jpg",other=>other}.to_string();
+        spawn_local(async move{
+            u.error.set(String::new());
+            if f.size()>12_000_000.||!["png","jpg","webp","gif"].contains(&ext.as_str()){
+                u.error.set("Choose a PNG, JPEG, WebP or GIF under 12 MB.".into());return;
+            }
+            let Ok(b)=wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await else{
+                u.error.set("That image could not be read.".into());return;
+            };
+            let data=STANDARD.encode(js_sys::Uint8Array::new(&b).to_vec());
+            match rpc("set_wallpaper",json!({"data":data,"ext":ext})).await{
+                Ok(v)=>if let Some(s)=v.as_str(){
+                    u.wall.set(s.to_string());save("bg","wallpaper");u.bg.set("wallpaper".into());
+                },
+                Err(e)=>u.error.set(e),
+            }
+        });
+        input.set_value("");
+    }/></label>
+    <Show when=move ||!u.wall.get().is_empty()>
+    <button on:click=move |_|spawn_local(async move{
+        if let Err(e)=rpc("remove_wallpaper",V::Null).await{u.error.set(e);}
+        else{u.wall.set(String::new());if u.bg.get_untracked()=="wallpaper"{save("bg","scene");u.bg.set("scene".into());}}
+    })>"Remove"</button>
+    </Show>
+    </span></div>
+    <Show when=move ||u.bg.get()=="wallpaper"&&u.wall.get().is_empty()><small>"No image chosen yet — pick one and it becomes the background."</small></Show>
+    <div class="line"><span class="lbl">"Accent"</span>
+    <div class="swatches">
+    {["forest","ocean","violet","rose","amber","slate"].into_iter().map(|k|view!{
+    <button class:selected=move ||u.accent.get()==k aria-label=k title=k on:click=move |_|{save("accent",k);u.accent.set(k.to_string());}><i style=swatch_light(k)></i></button>}).collect_view()}
+    </div></div>
+    <small>"Backgrounds and accents stay on this computer — nothing is uploaded."</small>
+    </div>
+    <div class="s-group">
+    <h2><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 4v3M14 4v3M10 17v3M14 17v3M4 10h3M4 14h3M17 10h3M17 14h3"/></svg>"Game memory"</h2>
+    <div class="line"><span class="lbl">"Heap limit"</span><strong>{move ||if u.max_ram()==0{"—".into()}else{format!("{} GB",u.ram.get())}}</strong></div>
     <input type="range" min="1" max=move ||u.max_ram().max(1) disabled=move ||u.max_ram()<=1 prop:value=move ||u.ram.get().min(u.max_ram().max(1)) aria-label="RAM in GB" on:input=move |e|{
         let ram=event_target_value(&e).parse::<u32>().unwrap_or(1).clamp(1,u.max_ram().max(1));
         save("ram",&ram.to_string());u.ram.set(ram);
     }/>
     <small class="ram-info">{move ||match u.max_ram(){0 if u.busy.get()=>"Reading physical memory…".into(),0=>"Unable to read physical RAM. Restart Vale to continue.".into(),max if u.ram.get()==max=>format!("Limit: {max} GB · Leave some memory for Windows to avoid slowdowns."),max=>format!("Limit: {max} GB of physical RAM · Leave some memory for Windows.")}}</small>
-    <hr/><div class="line"><h2>{move ||if u.val("name").is_empty(){"How to play".to_string()}else{u.val("name")}}</h2>
+    </div>
+    <div class="s-group">
+    <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 19c1.5-3.5 4-5 7-5s5.5 1.5 7 5"/></svg>{move ||if u.val("name").is_empty(){"How to play".to_string()}else{u.val("name")}}</h2>
+    <div class="line">
     <Show when=move ||u.local()><button disabled=move ||u.busy.get() on:click=move |_|u.run("leave_local")>"Leave profile"</button></Show>
     <Show when=move ||!u.local()&&!u.val("name").is_empty()><button disabled=move ||u.busy.get() on:click=move |_|u.run("sync")>{move ||if u.offline(){"Reconnect"}else{"Refresh library"}}</button></Show></div>
     <Show when=move ||u.local()><small>"Local profile · Offline identity; licensed servers require a Microsoft account. Versions download while connected."</small></Show>
@@ -441,15 +528,13 @@ fn Settings(u: Ui) -> impl IntoView {
     <label>"Public application ID"<input id="client-id" type="text" placeholder="Microsoft Entra client ID" prop:value=move ||u.client.get() on:input=move |e|{let v=event_target_value(&e).trim().to_string();save("client",&v);u.client.set(v);}/></label>
     <small>"Requires an approved Minecraft Services app with public client flows enabled. Never enter a secret."</small>
     </Show>
-    <small>"Vale · Independent launcher. Not affiliated with Mojang or Microsoft."</small></section>}
+    </div>
+    <div class="s-group">
+    <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/></svg>"About"</h2>
+    <small>"Vale · Independent launcher. Not affiliated with Mojang or Microsoft."</small></div></section>}
 }
 #[component]
 fn App() -> impl IntoView {
-    let dark = RwSignal::new(match pref("theme").as_str() {
-        "dark" => true,
-        "light" => false,
-        _ => matches("(prefers-color-scheme: dark)"),
-    });
     let u = Ui {
         state: RwSignal::new(V::Null),
         page: RwSignal::new(0),
@@ -458,6 +543,20 @@ fn App() -> impl IntoView {
         error: RwSignal::new(String::new()),
         progress: RwSignal::new(V::Null),
         inst: RwSignal::new(V::Null),
+        dark: RwSignal::new(match pref("theme").as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => matches("(prefers-color-scheme: dark)"),
+        }),
+        wall: RwSignal::new(String::new()),
+        bg: RwSignal::new(match pref("bg").as_str() {
+            "wallpaper" => "wallpaper".to_string(),
+            _ => "scene".to_string(),
+        }),
+        accent: RwSignal::new(match pref("accent").as_str() {
+            "" | "forest" => "forest".to_string(),
+            s => s.to_string(),
+        }),
         client: RwSignal::new(match pref("client") {
             s if s.is_empty() => option_env!("VALE_CLIENT_ID")
                 .unwrap_or_default()
@@ -481,6 +580,14 @@ fn App() -> impl IntoView {
     });
     on_cleanup(move || offline.remove());
     u.run("start");
+    // The chosen wallpaper, if any, arrives as a data URL and stays in RAM.
+    spawn_local(async move {
+        if let Ok(v) = rpc("wallpaper", V::Null).await {
+            if let Some(s) = v.as_str() {
+                u.wall.set(s.to_string());
+            }
+        }
+    });
     // Instance facts for the chosen version: cheap local query, refetched
     // whenever the selection or the account state changes.
     create_effect(move |_| {
@@ -499,11 +606,15 @@ fn App() -> impl IntoView {
             }
         });
     });
-    view! {<div id="app" class:dark=move ||dark.get()>
+    view! {<div id="app" class:dark=move ||u.dark.get() style=move ||accent_style(&u.accent.get(),u.dark.get())>
     <header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32"><path fill="currentColor" d="M1 24 10 7l10 17zM16 14l5-6 10 16H23z"/></svg>"Vale"</div>
     <nav class="segment">{["Play","Wardrobe","Settings"].into_iter().enumerate().map(|(i,t)|view!{<button class:active=move ||u.page.get()==i as u8 on:click=move |_|u.page.set(i as u8)>{t}</button>}).collect_view()}</nav>
-    <div class="right"><Show when=move ||u.offline()||u.local()><span class="badge">{move ||if u.local(){if u.offline(){"Local · Offline"}else{"Local"}}else{"Offline"}}</span></Show><button id="theme" aria-label="Switch theme" on:click=move |_|swap(dark)><span id="glyph" aria-hidden="true"><span class="sun"><i></i></span><span class="moon"><i></i></span></span></button></div></header>
-    <main><div class="land" class:quiet=move ||u.page.get()!=0 aria-hidden="true" inner_html=scene::landscape()></div>{move ||match u.page.get(){1=>view!{<Wardrobe u/>}.into_any(),2=>view!{<Settings u/>}.into_any(),_=>view!{<Play u/>}.into_any()}}</main>
+    <div class="right"><Show when=move ||u.offline()||u.local()><span class="badge">{move ||if u.local(){if u.offline(){"Local · Offline"}else{"Local"}}else{"Offline"}}</span></Show><button id="theme" aria-label="Switch theme" on:click=move |_|swap(u.dark)><span id="glyph" aria-hidden="true"><span class="sun"><i></i></span><span class="moon"><i></i></span></span></button></div></header>
+    <main><div class="land" class:quiet=move ||u.page.get()!=0 class:hide=move ||u.bg.get()=="wallpaper"&&!u.wall.get().is_empty() aria-hidden="true" inner_html=scene::landscape()></div>
+    <Show when=move ||u.bg.get()=="wallpaper"&&!u.wall.get().is_empty()>
+    <div class="wall" class:quiet=move ||u.page.get()!=0 aria-hidden="true" style=move ||format!("background-image:url(\"{}\")",u.wall.get())></div>
+    </Show>
+    {move ||match u.page.get(){1=>view!{<Wardrobe u/>}.into_any(),2=>view!{<Settings u/>}.into_any(),_=>view!{<Play u/>}.into_any()}}</main>
     <Show when=move ||u.busy.get()><div class="notice" role="status"><strong>{move ||u.progress.with(|v|v["label"].as_str().unwrap_or("Checking…").to_string())}</strong>
     <Show when=move ||u.progress.with(|v|v["signing"]==true)><button on:click=move |_|spawn_local(async move {if let Err(e)=rpc("cancel_signin",V::Null).await{u.error.set(e);}})>"Cancel"</button></Show>
     <Show when=move ||u.progress.with(|v|v["total"].as_u64().unwrap_or_default()>0)><progress max=move ||u.progress.get()["total"].to_string() value=move ||u.progress.get()["done"].to_string()></progress></Show></div></Show>
