@@ -147,6 +147,10 @@ impl Fetch<'_> {
         files
             .into_par_iter()
             .try_for_each(|(p, item)| -> Result<()> {
+                // Checked per file: the current download finishes, the rest stop.
+                if crate::CANCEL_JOB.load(Ordering::Acquire) {
+                    bail!("Download cancelled.");
+                }
                 self.get(&p, &item)?;
                 let mut progress = PROGRESS.lock().unwrap();
                 let n = count.fetch_add(1, Ordering::Relaxed) + 1;

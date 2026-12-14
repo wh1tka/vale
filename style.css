@@ -106,3 +106,9 @@ input[type=password]{display:block;width:100%;cursor:text;height:44px;font-weigh
 .swatches button{width:32px;height:32px;min-height:32px;padding:0;border-radius:50%;background:var(--lift);display:grid;place-items:center;box-shadow:inset 0 0 0 1px var(--line)}
 .swatches i{width:16px;height:16px;border-radius:50%;display:block}
 .swatches .selected{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Version picker: group headers and keyboard cursor row. */
+.rows .grp{position:sticky;top:0;z-index:1;padding:10px 6px 4px;background:var(--bg);font-size:12px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--soft);text-align:left}
+.rows button.selected{background:var(--field);box-shadow:inset 0 0 0 2px var(--accent)}
+/* A busy primary keeps its accent, just calmed down. */
+.primary:disabled{background:color-mix(in srgb, var(--accent) 58%, transparent);box-shadow:none}

@@ -30,3 +30,7 @@ Each version's game folder is addressed by the same rule the launch path uses: a
 ## Appearance and wallpaper
 
 Theme, background mode and accent stay in WebView local storage. A custom background is picked through the standard file input, validated natively (format whitelist, magic bytes, 12 MB cap), stored as a single `wallpaper.<ext>` under LocalAppData and handed to the renderer only as a data URL — no asset protocol, no file: URLs, no CSP change, nothing uploaded. The accent applies as an inline `--accent` override resolved per theme pair, so one preference serves both palettes. The vector landscape remains the default and hides while a wallpaper is active; both backgrounds blur behind non-Play pages the same way.
+
+## Picker and download control
+
+The version picker renders from a single memo: filtered rows plus group headers (Installed first, then Releases, Snapshots, Old Beta, Old Alpha, then any kind the manifest invents). A cursor signal drives the arrow-key and Enter path and the selected-row highlight; it is clamped to the visible rows and scrolled into view. Batches publish done/total, the primary button renders the live percent, and the notice's Cancel sets a job flag that the parallel file batch checks between files — the current download finishes, the rest stop, and the flag clears at the start of every job.

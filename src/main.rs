@@ -275,6 +275,7 @@ fn Play(u: Ui) -> impl IntoView {
         }
     };
     let filter = RwSignal::new(String::new());
+    let cursor = RwSignal::new(0usize);
     let reset_arm = RwSignal::new(false);
     // Never keep a stale "Confirm delete" armed across another operation.
     create_effect(move |_| {
@@ -285,30 +286,139 @@ fn Play(u: Ui) -> impl IntoView {
     let choose = move || {
         picker.set(false);
         filter.set(String::new());
+        cursor.set(0);
     };
+    // Flat filtered list: an Installed group first, then kind groups in a
+    // familiar order. Headers carry (Some(title), "", ""), rows carry ids.
+    let visible = Memo::new(move |_| {
+        let f = filter.get();
+        u.state.with(|s| {
+            let rows: Vec<(String, String)> = s["versions"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| {
+                            Some((r[0].as_str()?.to_string(), r[1].as_str()?.to_string()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has = |id: &str| {
+                s["installed"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(id)))
+            };
+            let keep = |id: &str, kind: &str, inst: bool| {
+                let disp = kind.replace('_', " ");
+                format!("{id} {disp}{}", if inst { " installed" } else { "" })
+                    .to_lowercase()
+                    .contains(&f)
+            };
+            let mut out: Vec<(Option<String>, String, String)> = Vec::new();
+            let mut head = false;
+            for (id, kind) in &rows {
+                if has(id) && keep(id, kind, true) {
+                    if !head {
+                        out.push((Some("Installed".into()), String::new(), String::new()));
+                        head = true;
+                    }
+                    out.push((None, id.clone(), kind.replace('_', " ")));
+                }
+            }
+            for (key, title) in [
+                ("release", "Releases"),
+                ("snapshot", "Snapshots"),
+                ("old_beta", "Old Beta"),
+                ("old_alpha", "Old Alpha"),
+            ] {
+                let mut head = false;
+                for (id, kind) in &rows {
+                    if kind == key && !has(id) && keep(id, kind, false) {
+                        if !head {
+                            out.push((Some(title.into()), String::new(), String::new()));
+                            head = true;
+                        }
+                        out.push((None, id.clone(), kind.replace('_', " ")));
+                    }
+                }
+            }
+            // Anything the manifest invents later still shows up, grouped.
+            let known = ["release", "snapshot", "old_beta", "old_alpha"];
+            let mut extra: Vec<String> = Vec::new();
+            for (id, kind) in &rows {
+                if !known.contains(&kind.as_str())
+                    && !has(id)
+                    && keep(id, kind, false)
+                    && !extra.contains(kind)
+                {
+                    extra.push(kind.clone());
+                }
+            }
+            for kind in extra {
+                let title = kind.replace('_', " ");
+                let mut head = false;
+                for (id, k) in &rows {
+                    if k == &kind && !has(id) && keep(id, k, false) {
+                        if !head {
+                            out.push((Some(title.clone()), String::new(), String::new()));
+                            head = true;
+                        }
+                        out.push((None, id.clone(), title.clone()));
+                    }
+                }
+            }
+            out
+        })
+    });
+    // Keep the cursor inside the visible rows and bring it into view.
+    create_effect(move |_| {
+        let n = visible.get().iter().filter(|e| e.0.is_none()).count();
+        let c = cursor.get();
+        if c >= n && c != n.saturating_sub(1) {
+            cursor.set(n.saturating_sub(1));
+        }
+    });
+    create_effect(move |_| {
+        let c = cursor.get();
+        let _ = visible.get();
+        if picker.get() {
+            if let Ok(Some(el)) = document().query_selector(&format!(".rows [data-row='{c}']")) {
+                el.scroll_into_view();
+            }
+        }
+    });
     let label = move || {
         if u.busy.get() {
-            if u.progress.with(|p| {
+            let (done, total) = u.progress.with(|p| {
+                (
+                    p["done"].as_u64().unwrap_or(0),
+                    p["total"].as_u64().unwrap_or(0),
+                )
+            });
+            if total > 0 {
+                // A batch is running: show live download progress.
+                format!("Installing… {}%", done * 100 / total)
+            } else if u.progress.with(|p| {
                 p["label"]
                     .as_str()
                     .is_some_and(|l| l.contains("is running"))
             }) {
-                "Running"
+                "Running".to_string()
             } else {
-                "Working…"
+                "Working…".to_string()
             }
         } else if u.val("name").is_empty() {
             if u.client.get().is_empty() {
-                "Set up Microsoft sign-in"
+                "Set up Microsoft sign-in".to_string()
             } else {
-                "Sign in with Microsoft"
+                "Sign in with Microsoft".to_string()
             }
         } else if u.offline() {
-            "Play offline"
+            "Play offline".to_string()
         } else if u.installed() {
-            "Play"
+            "Play".to_string()
         } else {
-            "Install & play"
+            "Install & play".to_string()
         }
     };
     view! {
@@ -353,11 +463,23 @@ fn Play(u: Ui) -> impl IntoView {
     <Show when=move ||picker.get()>
     <div class="veil" on:keydown=move |e|if e.key()=="Escape"{choose()}><section class="card picker" role="dialog" aria-label="Versions">
     <div class="line"><h2>"Game version"</h2><button on:click=move |_|choose()>"Close"</button></div>
-    <input autofocus type="search" aria-label="Filter versions" placeholder="Search releases, snapshots, old alpha…" on:input=move |e|filter.set(event_target_value(&e).to_lowercase())/>
-    <div class="rows">{move ||{let f=filter.get();u.state.with(|s|s["versions"].as_array().into_iter().flatten().filter_map(|r|{
-    let id=r[0].as_str()?.to_string();let mut kind=r[1].as_str()?.replace('_'," ");if s["installed"].as_array().is_some_and(|a|a.contains(&r[0])){kind.push_str(" · Installed");}
-    if !format!("{id} {kind}").to_lowercase().contains(&f){return None;}
-    let key=id.clone();Some(view!{<button class="line" on:click=move |_|{save("version",&key);u.selected.set(key.clone());choose();}>{id}<small>{kind}</small></button>})}).collect_view())}}</div>
+    <input autofocus type="search" aria-label="Filter versions" placeholder="Search releases, snapshots, old alpha…" on:input=move |e|filter.set(event_target_value(&e).to_lowercase()) on:keydown=move |e|match e.key().as_str(){
+    "ArrowDown"=>{e.prevent_default();let n=visible.get().iter().filter(|x|x.0.is_none()).count();cursor.update(|c|*c=(*c+1).min(n.saturating_sub(1)));}
+    "ArrowUp"=>{e.prevent_default();cursor.update(|c|*c=c.saturating_sub(1));}
+    "Enter"=>{if let Some(id)=visible.get().iter().filter(|x|x.0.is_none()).map(|x|x.1.clone()).nth(cursor.get()){save("version",&id);u.selected.set(id);choose();}}
+    _=>{}}/>
+    <div class="rows">{move ||{
+    let mut row=0usize;
+    visible.get().into_iter().map(|(head,id,kind)|{
+        if let Some(title)=head{
+            view!{<div class="grp">{title}</div>}.into_any()
+        }else{
+            let i=row;row+=1;
+            let key=id.clone();
+            view!{<button class="line" class:selected=move ||cursor.get()==i data-row=i on:click=move |_|{save("version",&key);u.selected.set(key.clone());choose();}>{id}<small>{kind}</small></button>}.into_any()
+        }
+    }).collect_view()
+    }}</div>
     </section></div></Show>
     }
 }
@@ -616,7 +738,12 @@ fn App() -> impl IntoView {
     </Show>
     {move ||match u.page.get(){1=>view!{<Wardrobe u/>}.into_any(),2=>view!{<Settings u/>}.into_any(),_=>view!{<Play u/>}.into_any()}}</main>
     <Show when=move ||u.busy.get()><div class="notice" role="status"><strong>{move ||u.progress.with(|v|v["label"].as_str().unwrap_or("Checking…").to_string())}</strong>
-    <Show when=move ||u.progress.with(|v|v["signing"]==true)><button on:click=move |_|spawn_local(async move {if let Err(e)=rpc("cancel_signin",V::Null).await{u.error.set(e);}})>"Cancel"</button></Show>
+    <Show when=move ||u.progress.with(|v|v["signing"]==true||v["total"].as_u64().unwrap_or(0)>0)>
+    <button on:click=move |_|{
+        let op=if u.progress.with(|v|v["signing"]==true){"cancel_signin"}else{"cancel_job"};
+        spawn_local(async move {if let Err(e)=rpc(op,V::Null).await{u.error.set(e);}});
+    }>"Cancel"</button>
+    </Show>
     <Show when=move ||u.progress.with(|v|v["total"].as_u64().unwrap_or_default()>0)><progress max=move ||u.progress.get()["total"].to_string() value=move ||u.progress.get()["done"].to_string()></progress></Show></div></Show>
     <Show when=move ||!u.error.get().is_empty()><div class="notice error" role="alert">{move ||u.error.get()}<button on:click=move |_|u.error.set(String::new())>"Dismiss"</button></div></Show>
     <Show when=move ||!u.busy.get()&&u.error.get().is_empty()&&!u.val("message").is_empty()><div class="notice">{move ||u.val("message")}<button on:click=move |_|u.state.update(|s|s["message"]=json!(""))>"OK"</button></div></Show>

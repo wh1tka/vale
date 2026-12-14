@@ -1,3 +1,8 @@
+# Play/picker UX, instances, personalization · working notes (2026-12-14)
+
+- Phase 1 instance management (ops `instance_reset`/`instance_repair`, commands `instance`/`open_instance`) and Phase 2 personalization (wallpaper data-URL flow with magic-byte validation, accent pairs as inline `--accent`, grouped Settings, wider layout) were verified with tree-sitter syntax checks, tag-balance checks and static HTML renders in `review/inst-*.png` and `review/ph2-*.png`; CI runs 49155454862 and 49306800337 passed and produced the portable ZIP. The first personalization build failed because a misplaced `#[component]` annotated the accent helper instead of `Settings`; fixed in `84540bb`.
+- Phase 3: picker grouped from one memo (Installed first, then Releases, Snapshots, Old Beta, Old Alpha, unknown kinds last) with an arrow-key/Enter cursor that clamps and scrolls into view; the primary button renders live download percent; Cancel sets `CANCEL_JOB`, which `game::batch` checks between files (current file finishes, rest stop) and `work()` clears per job. Verified statically (tree-sitter, tag balance) plus renders `review/ph3-*.png`. Not run here: a live cancel on Windows and a real keyboard pass — both still need Windows QA.
+
 # Sign-in options and offline library · working notes
 
 - Made in an environment without a Rust toolchain and without Windows: `cargo check` / `cargo test` were NOT run for these changes. The diff was reviewed manually; treat compilation and tests as pending until the normal checks below pass on a dev machine.

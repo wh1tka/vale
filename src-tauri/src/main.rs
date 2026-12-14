@@ -23,10 +23,16 @@ const MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_
 static PROGRESS: Mutex<V> = Mutex::new(V::Null);
 static STATE: LazyLock<Mutex<V>> = LazyLock::new(|| Mutex::new(json!({"offline":true})));
 static CANCEL_SIGNIN: AtomicBool = AtomicBool::new(false);
+static CANCEL_JOB: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 #[tauri::command]
 fn cancel_signin() {
     CANCEL_SIGNIN.store(true, Ordering::Release);
+}
+#[cfg(windows)]
+#[tauri::command]
+fn cancel_job() {
+    CANCEL_JOB.store(true, Ordering::Release);
 }
 static LOCK: Mutex<()> = Mutex::new(());
 static OFFLINE: AtomicBool = AtomicBool::new(true);
@@ -325,6 +331,7 @@ fn work(root: PathBuf, d: V) -> Result<V> {
         .try_lock()
         .context("Close the other running copy of Vale before continuing.")?;
     CANCEL_SIGNIN.store(false, Ordering::Release);
+    CANCEL_JOB.store(false, Ordering::Release);
     let c = Client::builder()
         .user_agent("Vale/0.1.2 (Windows)")
         .https_only(true)
@@ -514,6 +521,7 @@ fn main() {
             status,
             snapshot,
             cancel_signin,
+            cancel_job,
             instance,
             open_instance,
             wallpaper,
