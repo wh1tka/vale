@@ -6,7 +6,6 @@ edition="2021"
 tauri-build="2"
 [target.'cfg(windows)'.dependencies]
 tauri="2"
-sandboxrs-windows="=0.1.1"
 windows-sys={version="0.61",features=["Win32_System_SystemInformation"]}
 [features]
 custom-protocol=["tauri/custom-protocol"]

@@ -1,0 +1,134 @@
+name: Windows build
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Portable ZIP
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Rust with wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            src-tauri
+
+      - name: Install trunk, wasm-bindgen, wasm-opt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = Join-Path $env:RUNNER_TEMP "tools"
+          $dl  = Join-Path $env:RUNNER_TEMP "dl"
+          New-Item -ItemType Directory -Force $bin, $dl | Out-Null
+
+          # trunk (prebuilt, latest release)
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/trunk-rs/trunk/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -eq "trunk-x86_64-pc-windows-msvc.zip" }
+          if (-not $asset) { throw "trunk windows asset not found" }
+          $zip = Join-Path $dl "trunk.zip"
+          curl.exe -sSL -o $zip $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "trunk download failed" }
+          $x = Join-Path $dl "trunk"; Expand-Archive $zip -DestinationPath $x -Force
+          $exe = Get-ChildItem -Recurse $x -Filter trunk.exe | Select-Object -First 1
+          if (-not $exe) { throw "trunk.exe not found in archive" }
+          Copy-Item $exe.FullName $bin
+
+          # wasm-bindgen CLI: exact version from Cargo.lock (must match the crate)
+          $lock = Get-Content -Raw Cargo.lock
+          if ($lock -notmatch 'name = "wasm-bindgen"\r?\nversion = "([^"]+)"') {
+            throw "wasm-bindgen version not found in Cargo.lock"
+          }
+          $wbv = $Matches[1]
+          $wbUrl = "https://github.com/rustwasm/wasm-bindgen/releases/download/$wbv/wasm-bindgen-$wbv-x86_64-pc-windows-msvc.tar.gz"
+          $tgz = Join-Path $dl "wasm-bindgen.tgz"
+          curl.exe -sSL -o $tgz $wbUrl
+          if ($LASTEXITCODE -ne 0) { throw "wasm-bindgen download failed" }
+          $x = Join-Path $dl "wb"; New-Item -ItemType Directory -Force $x | Out-Null
+          tar -xzf $tgz -C $x
+          if ($LASTEXITCODE -ne 0) { throw "wasm-bindgen extract failed" }
+          $exe = Get-ChildItem -Recurse $x -Filter wasm-bindgen.exe | Select-Object -First 1
+          if (-not $exe) { throw "wasm-bindgen.exe not found in archive" }
+          Copy-Item $exe.FullName $bin
+
+          # wasm-opt (binaryen) for trunk release builds
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/WebAssembly/binaryen/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -like "*x86_64-windows*.tar.gz" } | Select-Object -First 1
+          if (-not $asset) { throw "binaryen windows asset not found" }
+          $tgz = Join-Path $dl "binaryen.tgz"
+          curl.exe -sSL -o $tgz $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "binaryen download failed" }
+          $x = Join-Path $dl "binaryen"; New-Item -ItemType Directory -Force $x | Out-Null
+          tar -xzf $tgz -C $x
+          if ($LASTEXITCODE -ne 0) { throw "binaryen extract failed" }
+          $exe = Get-ChildItem -Recurse $x -Filter wasm-opt.exe | Select-Object -First 1
+          if (-not $exe) { throw "wasm-opt.exe not found in archive" }
+          Copy-Item $exe.FullName $bin
+
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $env:Path = "$bin;$env:Path"
+          Write-Host "Tools in $bin : $((Get-ChildItem $bin).Name -join ', ')"
+
+      - name: Frontend (trunk build --release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          trunk build --release
+          if ($LASTEXITCODE -ne 0) { throw "trunk build failed" }
+          if (-not (Test-Path dist)) { throw "dist/ was not produced" }
+
+      - name: Backend (cargo release build)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = "src-tauri\target\release"
+          $exe = Join-Path $out "vale.exe"
+          if (-not (Test-Path $exe)) {
+            Get-ChildItem $out | Format-Table Name
+            throw "vale.exe not found in $out"
+          }
+          $dll = Get-ChildItem $out -File -Filter WebView2Loader.dll | Select-Object -First 1
+          if (-not $dll) {
+            $dll = Get-ChildItem $out -Recurse -File -Filter WebView2Loader.dll | Select-Object -First 1
+          }
+          if (-not $dll) { throw "WebView2Loader.dll not found under $out" }
+
+          $stage = Join-Path $env:RUNNER_TEMP "pkg"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item $exe (Join-Path $stage "Vale.exe")
+          Copy-Item $dll.FullName (Join-Path $stage "WebView2Loader.dll")
+
+          $conf = Get-Content -Raw src-tauri\tauri.conf.json | ConvertFrom-Json
+          $zip = "Vale-$($conf.version)-windows-x64.zip"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
+          Write-Host "Created $zip ($((Get-Item $zip).Length) bytes)"
+          "### Windows build ready" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "Download **$zip** from the Artifacts section of this run." | Add-Content $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: vale-windows-x64
+          path: Vale-*-windows-x64.zip
+          if-no-files-found: error
