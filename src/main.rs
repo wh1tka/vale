@@ -399,7 +399,6 @@ fn Wardrobe(u: Ui) -> impl IntoView {
         <button class="primary" disabled=move ||u.busy.get()||u.skin.get().is_empty()||u.offline()||u.local()||u.val("name").is_empty()||u.provider()!="msa" on:click=move |_|u.run("upload")>"Upload skin"</button>
     </div></section>}
 }
-#[component]
 /// Accent presets as (light, dark) pairs; "forest" falls back to the tokens.
 fn accent_style(key: &str, dark: bool) -> String {
     let hex = match (key, dark) {
@@ -427,6 +426,7 @@ fn swatch_light(key: &str) -> &'static str {
         _ => "#296b50",
     }
 }
+#[component]
 fn Settings(u: Ui) -> impl IntoView {
     view! {<section class="card settings"><h1>"Settings"</h1>
     <div class="s-group">
