@@ -598,7 +598,7 @@ fn Settings(u: Ui) -> impl IntoView {
     <div class="line"><span class="lbl">"Accent"</span>
     <div class="swatches">
     {["forest","ocean","violet","rose","amber","slate"].into_iter().map(|k|view!{
-    <button class:selected=move ||u.accent.get()==k aria-label=k title=k on:click=move |_|{save("accent",k);u.accent.set(k.to_string());}><i style=swatch_light(k)></i></button>}).collect_view()}
+    <button class:selected=move ||u.accent.get()==k aria-label=k title=k on:click=move |_|{save("accent",k);u.accent.set(k.to_string());}><i style=format!("background:{}",swatch_light(k))></i></button>}).collect_view()}
     </div></div>
     <small>"Backgrounds and accents stay on this computer — nothing is uploaded."</small>
     </div>
